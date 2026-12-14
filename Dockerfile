@@ -16,8 +16,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /code
 
 # Copy lockfile + manifest first so dependency layer caches across source changes.
+# --group pilot bakes the FastAPI stack (fastapi/uvicorn/asyncpg) into the same
+# venv (step 16b): one image serves uWSGI, the worker, and the fastapi-server
+# service — the entrypoint arm selects which.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project --no-dev
+RUN uv sync --frozen --no-install-project --no-dev --group pilot
 
 # Copy source and entrypoint
 COPY ./server /code/server

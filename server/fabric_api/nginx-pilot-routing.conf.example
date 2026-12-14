@@ -1,0 +1,91 @@
+# Step-14 local rehearsal fragment — DO NOT deploy as-is.
+#
+# SUPERSEDED for deployment (16b): the shipping mechanism now lives in
+# nginx/default.conf.template — the $fastapi_route map (arms commented; 16c
+# enables per tier), error_page 418 = @fastapi, and the @fastapi location
+# with the re-bindings AND the repeated limit_req lines (which this local
+# fragment predates). This file remains as the validated rehearsal record;
+# the topology notes below are still the authoritative explanation of WHY
+# the re-bindings must be repeated.
+#
+# The announcements URI space is shared by read and write operations:
+#   GET  /announcements[/<uuid>]       -> FastAPI pilot
+#   POST /announcements                -> Connexion
+#   PATCH/DELETE /announcements/<uuid> -> Connexion
+#
+# A longest-prefix-only location would therefore steal unported writes and
+# return 405. Route on method + normalized URI instead. Add the map at Nginx
+# http scope, then merge the two locations into the existing TLS server block.
+#
+# HEAD and OPTIONS also deliberately stay on Connexion: the map lists GET
+# only, so the pilot (whose FastAPI GET routes 405 both methods) never sees
+# them. ROUTING, not porting, is the 14c resolution to the empirically
+# observed HEAD/OPTIONS 200->405 regression — the gate evidence must state
+# this explicitly and the rehearsal matrix must probe both methods.
+#
+# VALIDATED in the step-14c rehearsal (docs/step14-gate-evidence.md §5):
+# 13/13 routing probes correct against both real apps, and reversion of the
+# three map arms restored 100% Connexion.
+#
+# TOPOLOGY IS LOAD-BEARING. This fragment is only correct when merged into
+# the existing TLS server block, which declares `auth_request /validate` at
+# SERVER scope (nginx/default.conf.template:51) — named locations inherit it.
+# The rehearsal confirmed both halves of that dependency:
+#   * with the server-level auth_request and the re-binding below, the pilot
+#     upstream receives X-Vouch-User correctly;
+#   * delete the re-binding and the pilot upstream silently receives NOTHING
+#     while the Connexion location keeps working — a failure that would look
+#     like "authenticated requests behave as anonymous on exactly the routed
+#     endpoints".
+# Testing this fragment in a standalone server block that declares
+# auth_request inside `location /` instead inverts the result and reads as a
+# false defect. Validate it only in the topology it will be installed into.
+
+# projects_uuid_get is ported (step 14b) but deliberately NOT routed here:
+# its authenticated tiers resolve identity from the vouch stack, which the
+# pilot does not port (the dev shim is test-only). Routing it would silently
+# downgrade authenticated project reads to the anonymous tier.
+map "$request_method:$uri" $fastapi_pilot_route {
+    default                            0;
+    "GET:/version"                    1;
+    "GET:/announcements"              1;
+    ~^GET:/announcements/[^/]+$        1;
+}
+
+# Keep the existing server-level auth_request and OPTIONS preflight handling.
+# 418 is internal-only: error_page immediately transfers selected reads to the
+# named pilot location; clients never receive it.
+error_page 418 = @fastapi_pilot;
+
+location / {
+    # Keep the existing OPTIONS block before this selector.
+    if ($fastapi_pilot_route = 1) {
+        return 418;
+    }
+
+    # All unported methods and paths stay on Connexion.
+    proxy_pass http://flask-server:6000/;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Vouch-User $auth_resp_x_vouch_user;
+    proxy_set_header X-Vouch-IdP-IdToken $auth_resp_x_vouch_idp_idtoken;
+    proxy_set_header X-Vouch-IdP-AccessToken $auth_resp_x_vouch_idp_accesstoken;
+    proxy_set_header X-Vouch-IdP-RefreshToken $auth_resp_x_vouch_idp_refreshtoken;
+}
+
+location @fastapi_pilot {
+    # Pilot runs on the host for the local-only rehearsal.
+    proxy_pass http://host.docker.internal:6001;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+
+    # auth_request_set variables must be re-bound in every upstream location.
+    auth_request_set $auth_resp_x_vouch_user $upstream_http_x_vouch_user;
+    auth_request_set $auth_resp_x_vouch_idp_idtoken $upstream_http_x_vouch_idp_idtoken;
+    auth_request_set $auth_resp_x_vouch_idp_accesstoken $upstream_http_x_vouch_idp_accesstoken;
+    auth_request_set $auth_resp_x_vouch_idp_refreshtoken $upstream_http_x_vouch_idp_refreshtoken;
+    proxy_set_header X-Vouch-User $auth_resp_x_vouch_user;
+    proxy_set_header X-Vouch-IdP-IdToken $auth_resp_x_vouch_idp_idtoken;
+    proxy_set_header X-Vouch-IdP-AccessToken $auth_resp_x_vouch_idp_accesstoken;
+    proxy_set_header X-Vouch-IdP-RefreshToken $auth_resp_x_vouch_idp_refreshtoken;
+}

@@ -58,7 +58,6 @@ FABRIC People
 - GET: `/people/{uuid}`
 - PATCH: `/people/{uuid}`
 - PATCH: `/people/{uuid}/profile`
-- PATCH: `/people/{uuid}/project-lead-approved`
 - GET: `/people/preferences`
 - GET: `/people/profile/otheridentity-types`
 - GET: `/people/profile/preferences`

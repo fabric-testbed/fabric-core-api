@@ -9,12 +9,284 @@
 #
 # Customize before deployment (search for `### CHANGE-ME`):
 #   - external HTTPS port (default 8443)
-#   - upstream proxy_pass target (Docker service name vs. local dev URL)
-#   - CORS Access-Control-Allow-Origin
+#   - upstream host in the `set $..._upstream` lines (Docker service name vs. local dev host)
+#   - CORS allowlist origins (the $cors_allow_origin map below)
 # =============================================================================
+
+# -----------------------------------------------------------------------------
+# CORS allowlist - credentialed CORS (Access-Control-Allow-Credentials: true)
+# forbids the "*" wildcard, so the API may only echo back an explicitly allowed
+# browser Origin. This map yields the request Origin when it is on the allowlist,
+# otherwise an empty string (nginx then omits the Access-Control-Allow-Origin
+# header, so the browser blocks the cross-origin read - fail closed).
+#
+# This map is the preflight allowlist. Add every origin from
+# NGINX_ACCESS_CONTROL_ALLOW_ORIGIN and CORS_ALLOWED_ORIGINS in .env here too.
+# response_code/cors_response.py enforces the same allowlist on non-preflight
+# responses.
+#
+# ★ THE CREDENTIAL MANAGER IS A SECOND BROWSER ORIGIN. Its FABRIC_CREDENTIAL_MANAGER
+# value must appear BOTH here and in CORS_ALLOWED_ORIGINS, or its calls are
+# discarded by the browser while the API answers 200 and logs nothing -- which
+# is exactly how fabric-core-api-dev#245 presented, as a login bug in another
+# repo. scripts/tier-sweep.sh checks all three conditions per tier.
+# -----------------------------------------------------------------------------
+map $http_origin $cors_allow_origin {
+    default                   "";             # disallowed → no ACAO header (fail closed)
+    "https://127.0.0.1:8443"  $http_origin;   ### CHANGE-ME: local dev / portal origin
+    # "https://alpha-4.fabric-testbed.net" $http_origin;   ### CHANGE-ME: production portal origin
+}
+
+# -----------------------------------------------------------------------------
+# W1c - edge rate limiting on the simple-token paths.
+#
+# Two zones, each keyed by something we can actually identify. An EMPTY key
+# makes nginx skip the zone entirely, which is the intended behavior: a request
+# that carries no identifiable credential is not counted against anyone else's
+# budget.
+#
+# KEY CHOICE, and why there is no per-IP zone here
+# ------------------------------------------------
+# ~29% of production traffic reaches nginx with its client address replaced by
+# the docker bridge GATEWAY address, because the compose network is IPv4-only
+# while ports are published on both stacks: Docker cannot DNAT an IPv6
+# connection to an IPv4-only container, so it serves every IPv6 client through
+# the userland proxy (docker-proxy -host-ip ::), which re-originates the
+# connection from the gateway. Measured on uis 2026-08-22: 5,576 of 18,843
+# requests, including 100% of the bastion key sync.
+#
+# The gateway's ADDRESS is deliberately not written down here. The core-api
+# network pins no subnet, so Docker allocates one from its default pool and the
+# address changes whenever the network is recreated - any config or tooling
+# that hard-codes today's value breaks silently at the next renumber. Detect
+# it (scripts/measure-request-rates.sh does, per run); never assume it.
+#
+# A zone keyed by $binary_remote_addr would therefore put every IPv6 client in
+# ONE bucket: one noisy caller could 429 every other IPv6 caller, browsers
+# included. That is a self-inflicted outage, not protection. Per-IP zones are
+# deliberately absent until the network is dual-stacked so Docker DNATs v6 like
+# it does v4 - which means recreating the network, and see docs/rate-limiting.md
+# before doing that: an auto-allocated subnet can collide with on-site ranges.
+# A test pins their absence, and pins that no such address is hard-coded here.
+#
+# TUNING (no rebuild, no redeploy, no downtime)
+# ---------------------------------------------
+# This file is bind-mounted from the host, so:
+#     edit nginx/default.conf  &&  docker exec api-nginx nginx -s reload
+# Rates below are deliberately GENEROUS - they sit far above every measured
+# legitimate peak so nothing real can throttle, and they exist to be tightened
+# once the logs show what actually approaches them. nginx has no audit-only
+# mode for limit_req, so "start loose, watch, tighten" IS the dry run:
+#     docker logs api-nginx 2>&1 | grep 'limiting requests'
+# Re-measure with scripts/measure-request-rates.sh before changing a number.
+#
+# Measured baseline (uis, 20h window, 2026-08-22). peak = max req in any 1s:
+#     broker -> /quotas        6,521 req   peak 20/s   mean 0.09/s
+#     /bastionkeys (aggregate) 4,808 req   peak  4/s   mean 0.07/s
+#     busiest other client     1,004 req   peak 12/s
+#     /storage                     0 req   - per-ticket tool, UNMEASURED
+# -----------------------------------------------------------------------------
+
+# Managed service tokens are `fabt_<token_id>_<secret>`. The token_id is the
+# PUBLIC half - it keys the DB lookup - so it is safe to use as a rate-limit
+# key and safe in an error log. The secret half is never captured, never
+# logged, and never appears in a map.
+map $http_authorization $limit_token_id {
+    default                                        "";
+    "~*^Bearer\s+fabt_(?<fabt_id>[0-9a-f]{16})_"    $fabt_id;
+}
+
+# The bastion path has no token to key on (its credential is still a query
+# string until W1d) and its clients arrive over IPv6, so this is ONE aggregate
+# bucket for the endpoint rather than a per-client one. It caps abuse volume;
+# it does not isolate callers, and it is not a substitute for W1d.
+map $uri $limit_bastion_path {
+    default              "";
+    "~^/bastionkeys"     "bastionkeys";
+}
+
+limit_req_zone $limit_token_id    zone=fabt_token:10m     rate=30r/s;
+limit_req_zone $limit_bastion_path zone=bastion_path:1m   rate=10r/s;
+
+# 429 (not the nginx default 503): a rate limit is a client-side condition and
+# callers retry on 429. Exceedances are logged so they can be watched before
+# the rates are tightened.
+limit_req_status 429;
+limit_req_log_level warn;
+
+# -----------------------------------------------------------------------------
+# Step 16 - method-aware routing map for the FastAPI cutover (the D4 mechanism
+# rehearsed in step 14c; topology notes and the validated rehearsal record live
+# in server/fabric_api/nginx-pilot-routing.conf.example).
+#
+# Routes on "METHOD:uri" so shared URI spaces split correctly: GET
+# /announcements can move to FastAPI while POST /announcements stays on
+# Connexion. HEAD and OPTIONS deliberately stay on Connexion/nginx and are
+# never listed (D5); write arms (POST/PATCH/DELETE) arrive with step 17's
+# storage domain, keyed by their method exactly like the reads.
+# 418 is internal-only: error_page transfers a selected request to @fastapi
+# below; clients never receive it.
+#
+# The three arms below are the step-16c pilot reads (rehearsed 14c, validated
+# again in the 16c local rehearsal). They reach a tier only when that tier's
+# bind-mounted rendered copy is updated per the step-16c runbook
+# (docs/step16-cutover-evidence.md): baseline artifact >=24h old and <7 days
+# old (scripts/capture-cutover-baseline.sh), then `nginx -t && nginx -s
+# reload` (no restart), then the probe matrix + 15-min tripwire windows.
+# Reversion = re-comment the arms + reload (unilateral, per D8).
+# -----------------------------------------------------------------------------
+map "$request_method:$uri" $fastapi_route {
+    default                        0;
+    "GET:/version"                 1;
+    "GET:/announcements"           1;
+    ~^GET:/announcements/[^/]+$    1;
+
+    # Step 17 domain 1 (core-api-metrics) - 4 literal + 4 regex arms, SHIPPED
+    # COMMENTED. A tier flips only when its bind-mounted rendered conf is
+    # edited per docs/step17-cutover-evidence.md (baseline >=24h old, then
+    # `nginx -t && nginx -s reload`); reversion = re-comment + reload. GET
+    # only (D5: HEAD/OPTIONS stay on Connexion/nginx). nginx tests every
+    # literal before any regex, so the "GET:/core-api-metrics/events" literal
+    # cannot capture the two events sub-path arms below - and those arms carry
+    # their FULL sub-path deliberately: /core-api-metrics/events is a proper
+    # prefix of both, and an /events/[^/]+$ shortcut would match neither.
+    #"GET:/core-api-metrics/overview"                              1;
+    #"GET:/core-api-metrics/events"                                1;
+    #"GET:/core-api-metrics/people"                                1;
+    #"GET:/core-api-metrics/projects"                              1;
+    #~^GET:/core-api-metrics/events/people-membership/[^/]+$       1;
+    #~^GET:/core-api-metrics/events/projects-membership/[^/]+$     1;
+    #~^GET:/core-api-metrics/people-details/[^/]+$                 1;
+    #~^GET:/core-api-metrics/projects-details/[^/]+$               1;
+
+    # Step 17 domain 2 (journey-tracker) - 1 literal arm, SHIPPED COMMENTED.
+    # Flipped and reverted like domain 1 but independently of it: its own
+    # baseline, soak and D8 count. A literal: the op has no path parameter and
+    # /journey-tracker/people/<x> is not an operation, so no regex arm. GET
+    # only (D5). The key is pinned in scripts/step17/domains/2.arms.
+    #"GET:/journey-tracker/people"                                 1;
+
+    # Step 17 domain 3 (people reads) - 6 literal + 1 regex arm, SHIPPED
+    # COMMENTED. Flipped and reverted like domains 1 and 2, independently of
+    # them. nginx tests every literal before any regex, and matches literal
+    # keys case-insensitively, so /people/preferences and
+    # /people/services-auth (in any case) stay on their own arms and never
+    # reach the uuid regex, which is case-sensitive. Every GET under /people
+    # is one of these seven operations; the regex also takes GET
+    # /people/profile, which both stacks route to the uuid op (401
+    # anonymous, 404 authenticated). The two PATCHes and HEAD/OPTIONS stay
+    # on Connexion (D5: the key carries the method). The keys are pinned in
+    # scripts/step17/domains/3.arms.
+    #"GET:/people"                                                 1;
+    #"GET:/people/preferences"                                     1;
+    #"GET:/people/profile/otheridentity-types"                     1;
+    #"GET:/people/profile/personalpage-types"                      1;
+    #"GET:/people/profile/preferences"                             1;
+    #"GET:/people/services-auth"                                   1;
+    #~^GET:/people/[^/]+$                                          1;
+
+    # Step 17 domain 4 (storage) - 3 literal + 3 regex arms, SHIPPED
+    # COMMENTED. The first write domain: POST, PATCH and DELETE move with the
+    # reads on one flip, flipped and reverted like domains 1 to 3 and
+    # independently of them. The key carries the method, so GET and POST
+    # /storage are two arms; HEAD and PUT stay on Connexion, OPTIONS is
+    # answered by nginx's 204 (D5). nginx tests every literal before any
+    # regex, so GET /storage/sites takes its own literal arm and never
+    # reaches the GET uuid regex. DELETE and PATCH /storage/sites do take
+    # their regex arms: both stacks route sites as the uuid and give the
+    # same answer as any unknown uuid (401/403/404 by identity), identical
+    # on both stacks (docs/step17-17e-evidence.md section 8). Literal keys
+    # match case-insensitively, the regexes only as written. The keys are
+    # pinned in scripts/step17/domains/4.arms.
+    #"GET:/storage"                                                1;
+    #"POST:/storage"                                               1;
+    #"GET:/storage/sites"                                          1;
+    #~^GET:/storage/[^/]+$                                         1;
+    #~^PATCH:/storage/[^/]+$                                       1;
+    #~^DELETE:/storage/[^/]+$                                      1;
+
+    # Step 17 domain 5 (quotas) - 2 literal + 3 regex arms, SHIPPED
+    # COMMENTED. The first PUT domain: PUT /quotas/<uuid> moves with the
+    # other four, flipped and reverted like domains 1 to 4 and independently
+    # of them (domain 4's "PUT stays on Connexion" is storage's, not this).
+    # Quotas has no PATCH, so PATCH /quotas/<uuid> matches no arm and stays
+    # on Connexion; HEAD stays on Connexion, OPTIONS is answered by nginx's
+    # 204 (D5). The read arms are listed first, then the write arms: uis
+    # flips the reads, then the writes (docs/step17-17f-plan.md O8). nginx
+    # tests every literal before any regex whatever the order, and no
+    # literal here can be shadowed: there is no sub-path literal, so every
+    # single segment under /quotas is a uuid. Literal keys match
+    # case-insensitively, the regexes only as written. The keys are pinned
+    # in scripts/step17/domains/5.arms.
+    #"GET:/quotas"                                                 1;
+    #~^GET:/quotas/[^/]+$                                          1;
+    #"POST:/quotas"                                                1;
+    #~^PUT:/quotas/[^/]+$                                          1;
+    #~^DELETE:/quotas/[^/]+$                                       1;
+}
+
+# Step 17 raw-path veto. nginx picks the route from the NORMALISED $uri
+# (percent-decoded, `//` merged, `.` and `..` resolved, cut at a raw `#`),
+# but both upstreams receive the RAW $request_uri (the proxy_pass notes
+# below say why it must be raw). When the two differ, a request can take a
+# FastAPI arm by its normalised path while FastAPI parses the raw one, and
+# the stacks disagree: Connexion redirects /people//x (308) and normalises
+# //people/x and /people/a/../b before answering, while FastAPI 404s all
+# three (docs/step17-17d-evidence.md, section 10). So a request whose raw
+# PATH has an empty segment (//), a dot segment (/./ or /../, or one ending
+# the path), an encoded slash or dot (%2F, %2E, either case) or a raw
+# fragment mark (uWSGI drops what follows it, uvicorn keeps it) never takes
+# an arm: it stays on Connexion, whose answer is by definition today's. The
+# query is never inspected ([^?]* stops at it). Every other request keeps
+# the $fastapi_route verdict. Vetoing too much is always safe; a shape
+# missing here is a parity gap. location / selects on this variable, and
+# scripts/step17/deploy-17.sh installs the map and that selector together.
+map $request_uri $fastapi_route_vetted {
+    default                        $fastapi_route;
+    "~^[^?]*//"                    0;
+    "~^[^?]*/\.\.?(/|\?|$)"        0;
+    "~*^[^?]*%2[ef]"               0;
+    "~^[^?]*#"                     0;
+}
+
+# -----------------------------------------------------------------------------
+# Request header limits (W19 / #375). Set at http level (this file is included
+# inside nginx's http{}), so EVERY server block inherits it, including whichever
+# one is the default server for a listener: a server-level value is overridden
+# when a request lands on the default server. nginx's default is 4 x 8k, so one
+# header line (Authorization: Bearer <token>) over 8 KB is a 400 before the
+# application sees it (tiers whose hand-edited default.conf lacks the directive;
+# uis already has 4 64k). A Credential Manager token signed with ML-DSA-65 is
+# about 4 KB larger than an RS256 one. The limits are not one number: nginx
+# allows 32k per line and 128k in total, but uWSGI (buffer-size) and uvicorn
+# (--h11-max-incomplete-event-size, docker-entrypoint.sh) cap the WHOLE header
+# block at 32k, including the X-Vouch-* headers nginx adds, so the effective
+# token ceiling is 32k minus the other headers.
+# Pinned by test_rate_limit_config.py.
+# -----------------------------------------------------------------------------
+large_client_header_buffers 4 32k;
+
+# -----------------------------------------------------------------------------
+# Step 16b - access log with request time, the cutover baseline/tripwire source.
+#
+# Identical to the nginx image's "main" format with ONE addition: a trailing
+# `rt=$request_time`. Appended at line END deliberately - every existing parser
+# (scripts/check-rate-limit-429s.sh, scripts/measure-request-rates.sh) reads
+# left-anchored positional fields, so a suffix is invisible to them, while
+# scripts/capture-cutover-baseline.sh extracts `rt=<seconds>` by regex.
+#
+# Both server blocks below select this format explicitly: a server-level
+# access_log REPLACES the http-level `access_log ... main` from nginx.conf,
+# whereas a second http-level access_log here would ADD a sink and log every
+# request twice (doubling the volume every log reader counts).
+# -----------------------------------------------------------------------------
+log_format core_api_timed '$remote_addr - $remote_user [$time_local] "$request" '
+                          '$status $body_bytes_sent "$http_referer" '
+                          '"$http_user_agent" "$http_x_forwarded_for" rt=$request_time';
 
 server {
     listen 80;
+    access_log /dev/stdout core_api_timed;
     ### CHANGE-ME: external HTTPS port (default 8443)
     return 301 https://$host:8443$request_uri;
 }
@@ -22,6 +294,7 @@ server {
 server {
     listen 443 ssl http2;
     server_name https://$host:8443; # CHANGE-ME: machine's FQDN or IP and port
+    access_log /dev/stdout core_api_timed;
 
     # TLS 1.2 / 1.3 only
     ssl_protocols  TLSv1.2 TLSv1.3;
@@ -29,12 +302,36 @@ server {
     ssl_certificate /etc/ssl/fullchain.pem;
     ssl_certificate_key /etc/ssl/privkey.pem;
 
+    # -------------------------------------------------------------------------
+    # Runtime upstream resolution.
+    #
+    # nginx resolves a LITERAL proxy_pass hostname once, at config load, and
+    # caches that address for the life of the worker process. api-nginx is not
+    # restarted by a deploy, so recreating an app container leaves nginx holding
+    # the old address - and Docker hands the freed address to whichever
+    # container starts next, silently CROSSING the upstreams. See
+    # docs/nginx-upstream-resolution.md for the observed failure.
+    #
+    # Every proxy_pass below therefore names its host through a variable, which
+    # defers resolution to this resolver, per request. The variable form is
+    # required on ALL of them: one remaining literal proxy_pass to the same
+    # host:port re-creates the implicit upstream entry that the dynamic ones
+    # then match by name, restoring the stale-address behaviour for the group.
+    #
+    # 127.0.0.11 is Docker's embedded DNS, present in every container attached
+    # to a user-defined network. valid=10s caps address reuse; ipv6=off drops
+    # the AAAA lookup that Docker answers with NXDOMAIN.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    resolver_timeout 5s;
+    # -------------------------------------------------------------------------
+
     # Every request is first sent to /validate for authorization
     auth_request /validate;
 
     location = /validate {
         # forward the /validate request to Vouch Proxy
-        proxy_pass http://vouch-proxy:9090/validate;
+        set $vouch_upstream vouch-proxy;
+        proxy_pass http://$vouch_upstream:9090/validate;
 
         # be sure to pass the original host header
         proxy_set_header Host $http_host;
@@ -61,6 +358,11 @@ server {
     # if validate returns `401 not authorized` then forward the request to the error401block
     error_page 401 = @error401;
 
+    # Step 16 - internal transfer target for map-selected reads (see the
+    # $fastapi_route map above). proxy_intercept_errors stays off, so only our
+    # own `return 418` reaches this - an upstream 418 would pass through.
+    error_page 418 = @fastapi;
+
     location @error401 {
         proxy_set_header Host $http_host;
         # Redirect to Vouch Proxy for login.
@@ -75,7 +377,15 @@ server {
     # The callback URL (relative to host) must be defined in BOTH the OIDC
     # client registration and vouch/config.yml (oauth.callback_url).
     location /auth {
-        proxy_pass http://vouch-proxy:9090/auth;
+        set $vouch_upstream vouch-proxy;
+        # $request_uri, NOT a literal /auth: this is a variable proxy_pass, so
+        # nginx passes the URI exactly as written and does NOT append the query
+        # string (same rule spelled out at the flask upstream below). A literal
+        # /auth here drops ?code=&state= on the OIDC callback, and vouch answers
+        # "/auth: could not find state in query" with 400 Bad Request - login is
+        # then impossible on the tier. Regressed 2026-08-31 with the switch to
+        # variable upstreams (#213/#214/#215); found 2026-09-15 on beta-3.
+        proxy_pass http://$vouch_upstream:9090$request_uri;
     }
 
     # Initiate login flow via Vouch (redirects to CILogon).
@@ -85,28 +395,38 @@ server {
         auth_request_set $auth_resp_err $upstream_http_x_vouch_err;
         auth_request_set $auth_resp_failcount $upstream_http_x_vouch_failcount;
 
-        proxy_pass http://vouch-proxy:9090/login?url=$scheme://$http_host/ui/#;
+        set $vouch_upstream vouch-proxy;
+        proxy_pass http://$vouch_upstream:9090/login?url=$scheme://$http_host/ui/#;
     }
 
     # Clear the Vouch session cookie and return to the UI.
     location /logout {
-        proxy_pass http://vouch-proxy:9090/logout?url=$scheme://$http_host/ui/#;
+        set $vouch_upstream vouch-proxy;
+        proxy_pass http://$vouch_upstream:9090/logout?url=$scheme://$http_host/ui/#;
     }
 
     # Forward authorized requests to the upstream Flask/uWSGI service.
     location / {
+        # W1c - see the zone definitions above for keys, rationale, and tuning.
+        # burst absorbs a legitimate spike (the broker's worst observed second
+        # was 20 requests); nodelay serves the burst immediately instead of
+        # queueing it, so a normal caller never sees added latency.
+        limit_req zone=fabt_token    burst=100 nodelay;
+        limit_req zone=bastion_path  burst=20  nodelay;
+
         # CORS — handle preflight OPTIONS without proxying upstream.
         if ($request_method = 'OPTIONS') {
-            ### CHANGE-ME: set 'Access-Control-Allow-Origin' to match
-            ### NGINX_ACCESS_CONTROL_ALLOW_ORIGIN from .env (do not use '*'
-            ### in production — credentialed requests require an explicit origin).
-            add_header 'Access-Control-Allow-Origin' '*';
+            # Echo only an allowlisted Origin (see the $cors_allow_origin map
+            # above) - never '*', since credentialed requests forbid the wildcard.
+            # An empty value makes nginx omit the header (fail closed).
+            add_header 'Access-Control-Allow-Origin' $cors_allow_origin;
+            add_header 'Vary' 'Origin';
             add_header 'Access-Control-Allow-Credentials' 'true';
             add_header 'Access-Control-Allow-Methods' 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
             #
             # Custom headers and headers various browsers *should* be OK with but aren't
             #
-            add_header 'Access-Control-Allow-Headers' 'DNT, User-Agent, X-Requested-With, If-Modified-Since, Cache-Control, Content-Type, Range';
+            add_header 'Access-Control-Allow-Headers' 'DNT, User-Agent, X-Requested-With, If-Modified-Since, Cache-Control, Content-Type, Range, Authorization, Idempotency-Key, Prefer';
             #
             # Tell client that this pre-flight info is valid for 20 days
             #
@@ -116,13 +436,29 @@ server {
             return 204;
         }
 
+        # Step 16 - transfer map-selected reads to the FastAPI upstream. This
+        # selector MUST stay after the OPTIONS block above: preflights always
+        # terminate here (D5), whatever the map says about their path.
+        if ($fastapi_route_vetted = 1) {
+            return 418;
+        }
+
         ### CHANGE-ME: select the upstream that matches your deployment.
         ### LOCAL development — Flask running on the host:
-        ###   macOS:  http://host.docker.internal:6000
-        ###   Linux:  http://172.17.0.1:6000  (or use --network=host)
-        #proxy_pass http://host.docker.internal:6000/;
+        ###   macOS:  host.docker.internal
+        ###   Linux:  172.17.0.1  (or use --network=host)
+        #set $flask_upstream host.docker.internal;
         ### DOCKER deployment — Flask running as the `flask-server` service:
-        proxy_pass http://flask-server:6000/;
+        set $flask_upstream flask-server;
+        # A variable proxy_pass does not perform the location-prefix
+        # substitution, so the URI must be supplied explicitly - and it must be
+        # $request_uri. nginx does NOT re-escape a variable-built URI, so $uri,
+        # which is percent-DECODED, turns /people/abc%20def into a literal space
+        # in the upstream request line: a malformed request that uWSGI answers
+        # with no valid header (observed on beta-3, 2026-08-31 - see
+        # docs/nginx-upstream-resolution.md). $request_uri is the raw,
+        # already-escaped request URI including its query string.
+        proxy_pass http://$flask_upstream:6000$request_uri;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
 
@@ -142,6 +478,42 @@ server {
         proxy_set_header X-Vouch-User $auth_resp_x_vouch_user;
 
         # optionally pass the idtoken, accesstoken or refreshtoken
+        proxy_set_header X-Vouch-IdP-IdToken $auth_resp_x_vouch_idp_idtoken;
+        proxy_set_header X-Vouch-IdP-AccessToken $auth_resp_x_vouch_idp_accesstoken;
+        proxy_set_header X-Vouch-IdP-RefreshToken $auth_resp_x_vouch_idp_refreshtoken;
+    }
+
+    # Step 16 - the FastAPI upstream. A named location inherits the
+    # server-level auth_request but NOT `location /`'s variable re-bindings or
+    # its limit_req directives; both MUST be repeated here.
+    location @fastapi {
+        # W1c - limit_req does not inherit into a named location (the same two
+        # zones applied in `location /` above). Omitting these would exempt
+        # every routed path from edge rate limiting the moment an arm flips.
+        limit_req zone=fabt_token    burst=100 nodelay;
+        limit_req zone=bastion_path  burst=20  nodelay;
+
+        set $fastapi_upstream fastapi-server;
+        # $request_uri, as in `location /` above. Here it is also byte-for-byte
+        # what this replaced: a URI-less proxy_pass in a named location forwards
+        # the raw client URI, which is precisely what $request_uri holds.
+        proxy_pass http://$fastapi_upstream:6000$request_uri;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+
+        ### AUTH REQUEST SET ###
+        # auth_request_set variables must be re-bound in EVERY upstream
+        # location (vouch-proxy#26). The step-14c rehearsal proved the failure
+        # shape: without these, this upstream silently receives NO identity
+        # headers while Connexion keeps working - authenticated requests
+        # behave as anonymous on exactly the routed endpoints.
+        auth_request_set $auth_resp_x_vouch_user $upstream_http_x_vouch_user;
+        auth_request_set $auth_resp_x_vouch_idp_idtoken $upstream_http_x_vouch_idp_idtoken;
+        auth_request_set $auth_resp_x_vouch_idp_accesstoken $upstream_http_x_vouch_idp_accesstoken;
+        auth_request_set $auth_resp_x_vouch_idp_refreshtoken $upstream_http_x_vouch_idp_refreshtoken;
+
+        ### PROXY SET HEADER ###
+        proxy_set_header X-Vouch-User $auth_resp_x_vouch_user;
         proxy_set_header X-Vouch-IdP-IdToken $auth_resp_x_vouch_idp_idtoken;
         proxy_set_header X-Vouch-IdP-AccessToken $auth_resp_x_vouch_idp_accesstoken;
         proxy_set_header X-Vouch-IdP-RefreshToken $auth_resp_x_vouch_idp_refreshtoken;

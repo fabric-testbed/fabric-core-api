@@ -77,7 +77,7 @@ This means a backup from API version 1.9.0 can be restored into a 1.10.0 codebas
 | Component | Directory in Archive | Description |
 |---|---|---|
 | Version metadata | `VERSION.json` | Machine-readable backup format version, API version, git commit, timestamps |
-| PostgreSQL dump | `database/` | Full `pg_dump` in both custom (`.dump`) and plain SQL (`.sql`) formats — includes schema, data, sequences, indexes, and constraints |
+| PostgreSQL dump | `database/` | Full `pg_dump` in both custom (`.dump`) and plain SQL (`.sql`) formats — includes schema, durable data, sequences, indexes, and constraints; excludes ephemeral `worker_heartbeats` table data |
 | JSON table exports | `json-export/` | Per-table JSON files from `db_export.py` (34 tables) — human-readable fallback |
 | Environment variables | `config/dot-env` | Production `.env` with all secrets and configuration |
 | Environment template | `config/env.template` | Reference template for documentation |
@@ -520,7 +520,7 @@ The existing scripts in `server/swagger_server/backup/utils/` remain useful for 
 | **`full-backup.sh`** | **Complete application archive** | **VM migration, disaster recovery, full environment cloning** |
 | **`full-restore.sh`** | **Restore from full archive** | **Standing up on a new machine** |
 
-The full backup includes the JSON exports as a secondary data format. The primary database restore uses `pg_dump`/`pg_restore` because it preserves schema-level details (sequences, indexes, constraints, enum types) that JSON table exports cannot capture.
+The full backup includes the JSON exports as a secondary data format. The primary database restore uses `pg_dump`/`pg_restore` because it preserves schema-level details (sequences, indexes, constraints, enum types) that JSON table exports cannot capture. Ephemeral `worker_heartbeats` rows are excluded from new dumps and truncated after restore so an older archive cannot revive a dead worker's liveness claim.
 
 ---
 

@@ -1,11 +1,13 @@
 # FABRIC Core API
 
-A Python Flask REST API providing core services for the [FABRIC Testbed](https://fabric-testbed.net):
+A Python REST API providing core services for the [FABRIC Testbed](https://fabric-testbed.net):
 
 - **User Information Service (UIS)** — user identities, profiles, SSH keys
 - **Project Registry (PR)** — projects, members, owners, creators, storage allocations
 
-Built with [Connexion](https://connexion.readthedocs.io/) (OpenAPI 3.0.0) on top of Flask, backed by PostgreSQL, and federated with [COmanage Registry](https://www.cilogon.org/comanage) for identity and authorization.
+Backed by PostgreSQL and federated with [COmanage Registry](https://www.cilogon.org/comanage) for identity and authorization.
+
+> **2.x is a migration in progress.** The API is moving from [Connexion](https://connexion.readthedocs.io/) (OpenAPI 3.0.0 on Flask/uWSGI) to [FastAPI](https://fastapi.tiangolo.com/), one route group at a time. Both apps run from the same image behind Nginx, which sends each method and path to one of them. Callers see one API either way. A separate worker service runs all background and periodic work. Pre-release versions (`2.0.0-beta.N`) are what FABRIC runs in production. `2.0.0` will be tagged when every route has moved and Connexion is retired. The 1.11.x line receives no further releases. See [`server/versions/README.md`](./server/versions/README.md) for the changelog and [SECURITY.md](./SECURITY.md) to report a vulnerability.
 
 > **DISCLAIMER:** This code may not be up-to-date with the latest package or security advisories. The review/update cadence is driven by the FABRIC project lifecycle and not actively maintained outside that scope. **Use at your own risk.**
 
@@ -22,6 +24,7 @@ Built with [Connexion](https://connexion.readthedocs.io/) (OpenAPI 3.0.0) on top
   - [Local Flask + Docker Postgres (development)](#mode-local)
 - [Database Lifecycle](#database-lifecycle)
 - [Testing](#testing)
+- [Upgrading from 1.11.x](#upgrading)
 - [Production Deployment](#production-deployment)
 - [API Documentation](#api-docs)
 - [References](#references)
@@ -40,28 +43,28 @@ Built with [Connexion](https://connexion.readthedocs.io/) (OpenAPI 3.0.0) on top
                     │  Nginx                  (TLS, CORS, auth)    │
                     │  - auth_request /validate ──► Vouch          │
                     │  - 401 ──► /login (CILogon OIDC)             │
-                    │  - proxy_pass / ──► Flask                    │
+                    │  - $fastapi_route map ──► FastAPI or Flask   │
                     └────────┬─────────────────────────┬───────────┘
                              │                         │
-                  ┌──────────▼────────┐    ┌───────────▼──────────┐
-                  │    Vouch Proxy    │    │   Flask / uWSGI      │
-                  │  OIDC client      │    │   Connexion app      │
-                  │  Issues JWT in    │    │   ── port 6000 ──    │
-                  │  session cookie   │    └───────────┬──────────┘
+                  ┌──────────▼────────┐    ┌───────────▼──────────────────────┐
+                  │    Vouch Proxy    │    │  flask-server     fastapi-server │
+                  │  OIDC client      │    │  Connexion on     FastAPI on     │
+                  │  Issues JWT in    │    │  uWSGI :6000      uvicorn :6000  │
+                  │  session cookie   │    └───────────┬──────────────────────┘
                   └──────────┬────────┘                │
                              │                         │
-                  ┌──────────▼─────────┐    ┌──────────▼──────────┐
-                  │     CILogon        │    │     PostgreSQL      │
-                  │     (OIDC IdP)     │    │   ── port 5432 ──   │
-                  └────────────────────┘    └─────────────────────┘
-                                                       │
-                                            ┌──────────▼──────────┐
+                  ┌──────────▼─────────┐    ┌──────────▼──────────┐    ┌──────────────────┐
+                  │     CILogon        │    │     PostgreSQL      │◄───┤      worker      │
+                  │     (OIDC IdP)     │    │   ── port 5432 ──   │    │ periodic tasks,  │
+                  └────────────────────┘    └─────────────────────┘    │ job queue, email │
+                                                       │               │ outbox, sagas    │
+                                            ┌──────────▼──────────┐    └──────────────────┘
                                             │  COmanage Registry  │
                                             │  (synced via API)   │
                                             └─────────────────────┘
 ```
 
-**Request flow:** Browser → Nginx (TLS, CORS) → `auth_request` to Vouch → on success, Nginx forwards to Flask. Flask routes by `operationId` from `swagger.yaml` to controllers, which delegate to `response_code/` business logic, which read/write Postgres and call out to COmanage as needed.
+**Request flow:** Browser → Nginx (TLS, CORS) → `auth_request` to Vouch → on success, Nginx forwards to one of the two app containers. The method-aware `$fastapi_route` map in `nginx/default.conf` decides which. Routes not in the map go to Connexion. Connexion routes by `operationId` from `swagger.yaml` to `controllers/`, which delegate to `response_code/` business logic. FastAPI routers live in `server/fabric_api/` and reuse the same models and policy. Both read and write Postgres and call out to COmanage as needed. Request handlers never send email or run background work. They record a domain event or enqueue a job in the same transaction, and the **worker** handles it. The worker uses a Postgres advisory lock to elect a leader, so running more than one replica is safe.
 
 Code organization is laid out in [Repository Layout](#repository-layout) below; per-endpoint behavior, status codes, and auth requirements are documented under [`docs/`](./docs/README.md). The OpenAPI spec at [`server/swagger_server/swagger/swagger.yaml`](./server/swagger_server/swagger/swagger.yaml) is the source of truth for routing — every endpoint binds to a controller by `operationId`.
 
@@ -71,17 +74,19 @@ Code organization is laid out in [Repository Layout](#repository-layout) below; 
 
 ```
 fabric-core-api/
-├── server/swagger_server/        # Flask application
+├── server/fabric_api/            # FastAPI application (routers, auth deps)
+├── server/swagger_server/        # Connexion application + shared models/logic
 │   ├── swagger/swagger.yaml      #   OpenAPI 3.0.0 spec (source of truth)
+│   ├── auth_policy.yaml          #   Per-operation auth policy (generates spec security)
 │   ├── controllers/              #   Thin routing layer
 │   ├── response_code/            #   Business logic
 │   ├── database/models/          #   SQLAlchemy ORM models
 │   └── backup/                   #   DB backup, restore, version updates
-├── server/versions/              # Per-version backfill scripts (e.g. v1.9 → v1.10)
+├── server/versions/              # Changelog + per-version migration helpers (e.g. v1.10 → v2.0)
 ├── migrations/                   # Alembic migration history (generated)
 ├── nginx/default.conf.template   # Nginx reverse-proxy config
 ├── vouch/config.yml.template     # Vouch (OIDC) config
-├── docker-compose.yml.template   # Compose stack (4 services)
+├── docker-compose.yml.template   # Compose stack (6 services)
 ├── env.template                  # Environment variables
 ├── pyproject.toml                # Project manifest + runtime deps (uv)
 ├── uv.lock                       # Locked dependency graph (uv — committed)
@@ -121,20 +126,26 @@ cp vouch/config.yml.template vouch/config.yml
 # 3. Source the environment so Compose can interpolate variables
 source .env
 
-# 4. Pull images and bring everything up
-docker compose pull
-docker compose up -d
+# 4. Pull the third-party images, build the app image, bring everything up
+docker compose pull --ignore-buildable
+docker compose up -d --build
 
 # 5. Initialize / migrate the database (one-time)
 docker compose exec flask-server python -m flask db upgrade
 
 # 6. Seed initial people, projects, and roles from COmanage
 docker compose exec flask-server python -m server.swagger_server.database.db_load
+
+# 7. Seed the worker's task catalog and the email templates, then restart the
+#    worker: the leader reads task_definitions only when it takes leadership
+docker compose exec flask-server python -m server.swagger_server.database.utils.init_task_tracker
+docker compose exec flask-server python -m server.swagger_server.database.utils.init_email_templates
+docker compose restart worker
 ```
 
 The API is now reachable at **https://127.0.0.1:8443** (you'll need to accept the self-signed certificate on first visit).
 
-Tail logs with `docker compose logs -f flask-server`.
+Tail logs with `docker compose logs -f flask-server fastapi-server worker`.
 
 ---
 
@@ -204,7 +215,7 @@ Several values must stay in sync across `.env`, `vouch/config.yml`, and `nginx/d
 |---|---|
 | `VOUCH_COOKIE_NAME` | `vouch.cookie.name` in `vouch/config.yml` |
 | `VOUCH_JWT_SECRET` | `vouch.jwt.secret` in `vouch/config.yml` |
-| `NGINX_ACCESS_CONTROL_ALLOW_ORIGIN` | `Access-Control-Allow-Origin` header in `nginx/default.conf` |
+| `NGINX_ACCESS_CONTROL_ALLOW_ORIGIN` / `CORS_ALLOWED_ORIGINS` | Flask CORS allowlist and the manual `$cors_allow_origin` preflight map in `nginx/default.conf` |
 | `CORE_API_SERVER_URL` | `oauth.callback_url` in `vouch/config.yml` (callback `/auth`) **and** the redirect URI registered with the CILogon OIDC client |
 
 ---
@@ -240,7 +251,7 @@ uv run python -m server.swagger_server.database.db_load
 uv run python -m server.swagger_server
 ```
 
-If you also want Nginx + Vouch in front of the host-bound Flask, edit `nginx/default.conf` to switch the upstream `proxy_pass` from `http://flask-server:6000` to `http://host.docker.internal:6000` (macOS) or `http://172.17.0.1:6000` (Linux), then bring those two services up: `docker compose up -d nginx vouch-proxy`.
+If you also want Nginx + Vouch in front of the host-bound Flask, edit `nginx/default.conf` to switch the upstream `proxy_pass` from `http://flask-server:6000` to `http://host.docker.internal:6000` (macOS) or `http://172.17.0.1:6000` (Linux — but confirm with `ip -4 addr show docker0`; a `default-address-pools` setting in `/etc/docker/daemon.json` renumbers the default bridge, as on alpha-6 where it is `172.28.0.1`), then bring those two services up: `docker compose up -d nginx vouch-proxy`.
 
 ---
 
@@ -253,7 +264,7 @@ All `python -m …` commands below assume the managed venv. From the host, prefi
 | Apply migrations | `python -m flask db upgrade` |
 | Generate a new migration | `python -m flask db migrate -m "description"` |
 | Load people/projects/roles from COmanage | `python -m server.swagger_server.database.db_load` |
-| Per-table JSON export (34 tables) | `python -m server.swagger_server.backup.utils.db_export` |
+| Per-table JSON export (40 tables) | `python -m server.swagger_server.backup.utils.db_export` |
 | Per-table JSON restore | `python -m server.swagger_server.backup.utils.db_restore` |
 | Cross-version backfill | `python -m server.swagger_server.backup.utils.db_version_updates` |
 | Full VM-to-VM backup | `./full-backup.sh` |
@@ -266,17 +277,29 @@ Schema versioning lives in `server/swagger_server/__init__.py` (`__API_VERSION__
 ## <a name="testing"></a>Testing
 
 ```console
-# Install dev deps once
-uv sync --group dev
+# Install dev deps once (the pilot group adds FastAPI; without it the FastAPI tests skip)
+uv sync --group dev --group pilot
 
-# Full suite
-uv run nosetests
+# Full suite (Postgres-free; live suites skip unless their *_TEST_DSN is set)
+source .env
+uv run pytest
 
 # A single test file
-uv run nosetests server/swagger_server/test/test_people_controller.py
+uv run pytest server/swagger_server/test/test_openapi_security.py
 ```
 
-Tests live in `server/swagger_server/test/` and use [nose](https://nose.readthedocs.io/) with [flask_testing](https://flask-testing.readthedocs.io/).
+Tests live in `server/swagger_server/test/` and use [pytest](https://docs.pytest.org/). The suite includes drift checks that fail if `swagger.yaml`, `auth_policy.yaml` and the decorators disagree. Regenerate the spec's security blocks with `helper_scripts/apply_openapi_security.py` rather than editing them by hand.
+
+---
+
+## <a name="upgrading"></a>Upgrading from 1.11.x
+
+2.x is a major release. It adds tables (worker task catalog and runs, job queue, operations, domain events, email outbox, managed service tokens, worker heartbeats), adds a `worker` and a `fastapi-server` service to the compose file, and changes some caller-visible behaviour. Plan a maintenance window.
+
+- Follow [`server/versions/v1_10_0_to_v2_0_0/README.md`](./server/versions/v1_10_0_to_v2_0_0/README.md). Each deployment owns its Alembic chain, so the reference migrations there are copied into `migrations/versions/` and applied in order.
+- Re-render `docker-compose.yml`, `nginx/default.conf` and `env.template` from the 2.x templates rather than patching the 1.x copies. New env vars include the worker settings and `CORS_ALLOWED_ORIGINS`.
+- Deploy in this order: env vars, then seed (`init_task_tracker`, `init_email_templates`), then restart the worker. The worker's leader snapshots `task_definitions` only when it takes leadership, so restarting before seeding leaves new tasks unscheduled until the next restart.
+- Behaviour changes for callers are listed in [`server/versions/README.md`](./server/versions/README.md).
 
 ---
 
@@ -292,7 +315,7 @@ The templates are tuned for local development. **Do not deploy them as-is.** Bef
 
 ### CORS
 
-- Replace `add_header 'Access-Control-Allow-Origin' '*'` in `nginx/default.conf` with the explicit origin from `NGINX_ACCESS_CONTROL_ALLOW_ORIGIN`. Wildcard origins are incompatible with credentialed requests.
+- Add every origin from `NGINX_ACCESS_CONTROL_ALLOW_ORIGIN` and `CORS_ALLOWED_ORIGINS` to the `$cors_allow_origin` map in `nginx/default.conf`. Wildcard origins are incompatible with credentialed requests.
 
 ### Vouch / OIDC
 
@@ -337,6 +360,7 @@ The templates are tuned for local development. **Do not deploy them as-is.** Bef
 ## <a name="references"></a>References
 
 - [Connexion](https://connexion.readthedocs.io/en/stable/) — OpenAPI-first request routing
+- [FastAPI](https://fastapi.tiangolo.com/) — target framework for the 2.x migration
 - [Flask](https://flask.palletsprojects.com)
 - [Flask-SQLAlchemy](https://flask-sqlalchemy.palletsprojects.com)
 - [Flask-Migrate](https://flask-migrate.readthedocs.io/en/latest/) — Alembic for Flask

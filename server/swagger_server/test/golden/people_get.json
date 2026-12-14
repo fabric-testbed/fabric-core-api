@@ -1,0 +1,19 @@
+{
+  "body": "{\n  \"errors\": [\n    {\n      \"details\": \"Login or Valid Token required: Please Log in (or Sign up) on the FABRIC Portal\",\n      \"message\": \"Unauthorized\"\n    }\n  ],\n  \"size\": 1,\n  \"status\": 401,\n  \"type\": \"error\"\n}",
+  "dataset": "step17f2-quotas-fixture-v8",
+  "headers": {
+    "access-control-allow-credentials": "true",
+    "access-control-allow-headers": "DNT, User-Agent, X-Requested-With, If-Modified-Since, Cache-Control, Content-Type, Range, Authorization, Idempotency-Key, Prefer",
+    "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "access-control-allow-origin": "https://127.0.0.1:8443",
+    "access-control-expose-headers": "Content-Length, Content-Range, X-Error, Location",
+    "content-type": "application/json",
+    "vary": "Origin",
+    "x-error": "Login or Valid Token required: Please Log in (or Sign up) on the FABRIC Portal"
+  },
+  "indent": "0",
+  "operationId": "people_get",
+  "path": "/people",
+  "raw_body": "{\"errors\": [{\"details\": \"Login or Valid Token required: Please Log in (or Sign up) on the FABRIC Portal\", \"message\": \"Unauthorized\"}], \"size\": 1, \"status\": 401, \"type\": \"error\"}",
+  "status_code": 401
+}

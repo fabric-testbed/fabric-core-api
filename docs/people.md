@@ -34,13 +34,6 @@ FABRIC People
   - authz: open to authenticated user as self
   - response type: 200 OK as `204 no content`
 
-### `/people/{uuid}/project-lead-approved`
-
-- PATCH - update the "project lead approved" flag for a person
-  - data: `project_lead_approved` as boolean (required)
-  - authz: `project-admins` only — controls whether the person may be assigned as a project lead
-  - response type: 200 OK as `204 no content`
-
 ### `/people/services-auth`
 
 - GET - return service-authorization details for a user identified by their OIDC `sub`

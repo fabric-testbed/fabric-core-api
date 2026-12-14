@@ -9,7 +9,12 @@ v1.9.0 - database tables
  public | announcements             | table | postgres  <-- announcements-v<VERSION>.json
  public | core_api_events           | table | postgres  <-- core_api_events-v<VERSION>.json
  public | core_api_metrics          | table | postgres  <-- core_api_metrics-v<VERSION>.json
+ public | domain_events             | table | postgres  <-- domain_events-v<VERSION>.json
+ public | email_outbox              | table | postgres  <-- email_outbox-v<VERSION>.json
+ public | email_templates           | table | postgres  <-- email_templates-v<VERSION>.json
+ public | fabric_operations         | table | postgres  <-- fabric_operations-v<VERSION>.json
  public | groups                    | table | postgres  <-- groups-v<VERSION>.json
+ public | job_queue                 | table | postgres  <-- job_queue-v<VERSION>.json
  public | people                    | table | postgres  <-- people-v<VERSION>.json
  public | people_email_addresses    | table | postgres  <-- people_email_addresses-v<VERSION>.json
  public | people_organizations      | table | postgres  <-- people_organizations-v<VERSION>.json
@@ -31,18 +36,33 @@ v1.9.0 - database tables
  public | projects_tags             | table | postgres  <-- projects_tags-v<VERSION>.json
  public | projects_topics           | table | postgres  <-- projects_topics-v<VERSION>.json
  public | quotas                    | table | postgres  <-- quotas-v<VERSION>.json
+ public | service_tokens            | table | postgres  <-- service_tokens-v<VERSION>.json
  public | sshkeys                   | table | postgres  <-- sshkeys-v<VERSION>.json
  public | storage                   | table | postgres  <-- storage-v<VERSION>.json
  public | storage_sites             | table | postgres  <-- storage_sites-v<VERSION>.json
+ public | task_definitions          | table | postgres  <-- task_definitions-v<VERSION>.json
+ public | task_runs                 | table | postgres  <-- task_runs-v<VERSION>.json
  public | task_timeout_tracker      | table | postgres  <-- task_timeout_tracker-v<VERSION>.json
  public | testbed_info              | table | postgres  <-- testbed_info-v<VERSION>.json
  public | token_holders             | table | postgres  <-- token_holders-v<VERSION>.json
  public | user_org_affiliations     | table | postgres  <-- user_org_affiliations-v<VERSION>.json
  public | user_subject_identifiers  | table | postgres  <-- user_subject_identifiers-v<VERSION>.json
-(34 rows)
+(42 rows)
 
 Changes from v1.9.0 --> v1.9.1
 - TODO: table projects: project_creator_id
+
+Changes for v2.0.0 (step 8c-3)
+- added tables: job_queue, task_definitions, task_runs
+
+Changes for v2.0.0 (step 10a)
+- added tables: domain_events, email_templates, email_outbox
+
+Changes for v2.0.0 (step 11a)
+- added tables: fabric_operations (header row added retroactively at W1a)
+
+Changes for v2.0.0 (W1a)
+- added tables: service_tokens
 """
 
 import json
@@ -55,6 +75,9 @@ from swagger_server.__main__ import app, db
 from swagger_server.api_logger import consoleLogger
 from swagger_server.database.models.announcements import FabricAnnouncements
 from swagger_server.database.models.core_api_metrics import CoreApiEvents, CoreApiMetrics
+from swagger_server.database.models.events import DomainEvent, EmailOutbox, EmailTemplate
+from swagger_server.database.models.job_queue import JobQueue
+from swagger_server.database.models.operations import FabricOperation
 from swagger_server.database.models.people import EmailAddresses, FabricGroups, FabricPeople, FabricRoles, \
     Organizations, UserOrgAffiliations, UserSubjectIdentifiers
 from swagger_server.database.models.preferences import FabricPreferences
@@ -63,8 +86,10 @@ from swagger_server.database.models.profiles import FabricProfilesPeople, Fabric
 from swagger_server.database.models.projects import FabricProjects, ProjectsCommunities, ProjectsFunding, ProjectsTags, \
     ProjectsTopics
 from swagger_server.database.models.quotas import FabricQuotas
+from swagger_server.database.models.service_tokens import ServiceToken
 from swagger_server.database.models.sshkeys import FabricSshKeys
 from swagger_server.database.models.storage import FabricStorage, StorageSites
+from swagger_server.database.models.tasks import TaskDefinition, TaskRun
 from swagger_server.database.models.tasktracker import TaskTimeoutTracker
 from swagger_server.database.models.testbed_info import FabricTestbedInfo
 from swagger_server.response_code.core_api_utils import normalize_date_to_utc
@@ -268,6 +293,115 @@ def dump_core_api_metrics_data():
         consoleLogger.error(exc)
 
 
+# export domain_events as JSON output file
+def dump_domain_events_data():
+    """
+    DomainEvent(BaseMixin, db.Model)
+    - actor_uuid / dispatched_at / event_type / id / idempotency_key
+    - occurred_at / payload_json / subject_type / subject_uuid / uuid
+    """
+    try:
+        domain_events = []
+        fab_domain_events = DomainEvent.query.order_by('id').all()
+        for e in fab_domain_events:
+            data = {
+                'actor_uuid': e.actor_uuid,
+                'dispatched_at': normalize_date_to_utc(date_str=str(e.dispatched_at),
+                                                       return_type='str') if e.dispatched_at else None,
+                'event_type': e.event_type,
+                'id': e.id,
+                'idempotency_key': e.idempotency_key,
+                'occurred_at': normalize_date_to_utc(date_str=str(e.occurred_at),
+                                                     return_type='str') if e.occurred_at else None,
+                'payload_json': e.payload_json,
+                'subject_type': e.subject_type,
+                'subject_uuid': e.subject_uuid,
+                'uuid': e.uuid
+            }
+            domain_events.append(data)
+        output_dict = {'domain_events': domain_events}
+        output_json = json.dumps(output_dict, indent=2)
+        with open(BACKUP_DATA_DIR + '/domain_events-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
+            outfile.write(output_json)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+# export email_outbox as JSON output file
+def dump_email_outbox_data():
+    """
+    EmailOutbox(BaseMixin, db.Model)
+    - attempts / created_at / dedupe_key / domain_event_id / error_json / id
+    - next_attempt_at / provider_msg_id / recipient_email / recipient_people_uuid
+    - rendered_body / rendered_subject / sent_at / status / uuid
+    """
+    try:
+        email_outbox = []
+        fab_email_outbox = EmailOutbox.query.order_by('id').all()
+        for o in fab_email_outbox:
+            data = {
+                'attempts': o.attempts,
+                'created_at': normalize_date_to_utc(date_str=str(o.created_at),
+                                                    return_type='str') if o.created_at else None,
+                'dedupe_key': o.dedupe_key,
+                'domain_event_id': o.domain_event_id,
+                'error_json': o.error_json,
+                'id': o.id,
+                'next_attempt_at': normalize_date_to_utc(date_str=str(o.next_attempt_at),
+                                                         return_type='str') if o.next_attempt_at else None,
+                'provider_msg_id': o.provider_msg_id,
+                'recipient_email': o.recipient_email,
+                'recipient_people_uuid': o.recipient_people_uuid,
+                'rendered_body': o.rendered_body,
+                'rendered_subject': o.rendered_subject,
+                'sent_at': normalize_date_to_utc(date_str=str(o.sent_at),
+                                                 return_type='str') if o.sent_at else None,
+                'status': o.status.name,
+                'uuid': o.uuid
+            }
+            email_outbox.append(data)
+        output_dict = {'email_outbox': email_outbox}
+        output_json = json.dumps(output_dict, indent=2)
+        with open(BACKUP_DATA_DIR + '/email_outbox-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
+            outfile.write(output_json)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+# export email_templates as JSON output file
+def dump_email_templates_data():
+    """
+    EmailTemplate(BaseMixin, TimestampMixin, TrackingMixin, db.Model)
+    - body_text / created / created_by_uuid / enabled / id / key
+    - metadata_json / modified / modified_by_uuid / subject / uuid / version
+    """
+    try:
+        email_templates = []
+        fab_email_templates = EmailTemplate.query.order_by('id').all()
+        for t in fab_email_templates:
+            data = {
+                'body_text': t.body_text,
+                'created': normalize_date_to_utc(date_str=str(t.created), return_type='str') if t.created else None,
+                'created_by_uuid': t.created_by_uuid,
+                'enabled': t.enabled,
+                'id': t.id,
+                'key': t.key,
+                'metadata_json': t.metadata_json,
+                'modified': normalize_date_to_utc(date_str=str(t.modified), return_type='str') if t.modified else None,
+                'modified_by_uuid': t.modified_by_uuid,
+                'subject': t.subject,
+                'uuid': t.uuid,
+                'version': t.version
+            }
+            email_templates.append(data)
+        output_dict = {'email_templates': email_templates}
+        output_json = json.dumps(output_dict, indent=2)
+        with open(BACKUP_DATA_DIR + '/email_templates-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
+            outfile.write(output_json)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
 # export groups as JSON output file
 def dump_groups_data():
     """
@@ -317,7 +451,116 @@ def dump_groups_data():
         consoleLogger.error(exc)
 
 
+# export job_queue as JSON output file
+def dump_job_queue_data():
+    """
+    JobQueue(BaseMixin, db.Model)
+    - attempts = db.Column(db.Integer(), default=0, server_default=db.text('0'), nullable=False)
+    - enqueued_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now(), nullable=False)
+    - finished_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    - id = db.Column(db.Integer, nullable=False, primary_key=True)
+    - job_type = db.Column(db.String(), nullable=False)
+    - last_error_json = db.Column(JSONB, nullable=True)
+    - locked_by = db.Column(db.String(), nullable=True)
+    - locked_until = db.Column(db.DateTime(timezone=True), nullable=True)
+    - max_attempts = db.Column(db.Integer(), default=5, server_default=db.text('5'), nullable=False)
+    - payload_json = db.Column(JSONB, nullable=True)
+    - priority = db.Column(db.Integer(), default=0, server_default=db.text('0'), nullable=False)
+    - resource_key = db.Column(db.String(), nullable=True)
+    - run_after = db.Column(db.DateTime(timezone=True), server_default=db.func.now(), nullable=False)
+    - status = db.Column(db.Enum(EnumJobStatus), default=EnumJobStatus.queued, nullable=False)
+    - uuid = db.Column(db.String(), primary_key=False, nullable=False)
+    """
+    try:
+        job_queue = []
+        fab_job_queue = JobQueue.query.order_by('id').all()
+        for j in fab_job_queue:
+            data = {
+                'attempts': j.attempts,
+                'enqueued_at': normalize_date_to_utc(date_str=str(j.enqueued_at),
+                                                     return_type='str') if j.enqueued_at else None,
+                'finished_at': normalize_date_to_utc(date_str=str(j.finished_at),
+                                                     return_type='str') if j.finished_at else None,
+                'id': j.id,
+                'job_type': j.job_type,
+                'last_error_json': j.last_error_json,
+                'locked_by': j.locked_by,
+                'locked_until': normalize_date_to_utc(date_str=str(j.locked_until),
+                                                      return_type='str') if j.locked_until else None,
+                'max_attempts': j.max_attempts,
+                'payload_json': j.payload_json,
+                'priority': j.priority,
+                'resource_key': j.resource_key,
+                'run_after': normalize_date_to_utc(date_str=str(j.run_after),
+                                                   return_type='str') if j.run_after else None,
+                'status': j.status.name,
+                'uuid': j.uuid
+            }
+            job_queue.append(data)
+        output_dict = {'job_queue': job_queue}
+        output_json = json.dumps(output_dict, indent=2)
+        # print(json.dumps(output_dict, indent=2))
+        with open(BACKUP_DATA_DIR + '/job_queue-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
+            outfile.write(output_json)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
 # export people as JSON output file
+def dump_fabric_operations_data():
+    """
+    FabricOperation(BaseMixin, db.Model)
+    - created_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now(), nullable=False)
+    - current_step = db.Column(db.String(), nullable=True)
+    - error_json = db.Column(JSONB, nullable=True)
+    - id = db.Column(db.Integer, nullable=False, primary_key=True)
+    - idempotency_key = db.Column(db.String(), nullable=True)
+    - lock_expires_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    - lock_owner = db.Column(db.String(), nullable=True)
+    - operation_type = db.Column(db.String(), nullable=False)
+    - request_json = db.Column(JSONB, nullable=True)
+    - requested_by_uuid = db.Column(db.String(), nullable=True)
+    - resource_type = db.Column(db.String(), nullable=False)
+    - resource_uuid = db.Column(db.String(), nullable=True)
+    - result_json = db.Column(JSONB, nullable=True)
+    - status = db.Column(db.Enum(EnumOperationStatus), default=EnumOperationStatus.pending, nullable=False)
+    - updated_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    - uuid = db.Column(db.String(), primary_key=False, nullable=False)
+    """
+    try:
+        fabric_operations = []
+        fab_operations = FabricOperation.query.order_by('id').all()
+        for o in fab_operations:
+            data = {
+                'created_at': normalize_date_to_utc(date_str=str(o.created_at),
+                                                    return_type='str') if o.created_at else None,
+                'current_step': o.current_step,
+                'error_json': o.error_json,
+                'id': o.id,
+                'idempotency_key': o.idempotency_key,
+                'lock_expires_at': normalize_date_to_utc(date_str=str(o.lock_expires_at),
+                                                         return_type='str') if o.lock_expires_at else None,
+                'lock_owner': o.lock_owner,
+                'operation_type': o.operation_type,
+                'request_json': o.request_json,
+                'requested_by_uuid': o.requested_by_uuid,
+                'resource_type': o.resource_type,
+                'resource_uuid': o.resource_uuid,
+                'result_json': o.result_json,
+                'status': o.status.name,
+                'updated_at': normalize_date_to_utc(date_str=str(o.updated_at),
+                                                    return_type='str') if o.updated_at else None,
+                'uuid': o.uuid
+            }
+            fabric_operations.append(data)
+        output_dict = {'fabric_operations': fabric_operations}
+        output_json = json.dumps(output_dict, indent=2)
+        with open(BACKUP_DATA_DIR + '/fabric_operations-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
+            outfile.write(output_json)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
 def dump_people_data():
     """
     FabricPeople(BaseMixin, TimestampMixin, db.Model)
@@ -1314,6 +1557,59 @@ def dump_quotas_data():
         consoleLogger.error(exc)
 
 
+# export service_tokens as JSON output file
+def dump_service_tokens_data():
+    """
+    ServiceToken(BaseMixin, TimestampMixin, TrackingMixin, db.Model)
+    - allowed_operations = db.Column(JSONB, nullable=True)
+    - created / created_by_uuid / modified / modified_by_uuid (mixins)
+    - expires_on = db.Column(db.DateTime(timezone=True), nullable=True)
+    - id = db.Column(db.Integer, nullable=False, primary_key=True)
+    - last_used_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    - name = db.Column(db.String(), nullable=False)
+    - revoked_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    - revoked_by_uuid = db.Column(db.String(), nullable=True)
+    - token_class = db.Column(db.Enum(EnumServiceTokenClass), nullable=False)
+    - token_hash = db.Column(db.String(), nullable=False)  (SHA-256, never plaintext)
+    - token_id = db.Column(db.String(), nullable=False)
+    - uuid = db.Column(db.String(), primary_key=False, nullable=False)
+    """
+    try:
+        service_tokens = []
+        fab_service_tokens = ServiceToken.query.order_by('id').all()
+        for s in fab_service_tokens:
+            data = {
+                'allowed_operations': s.allowed_operations,
+                'created': normalize_date_to_utc(date_str=str(s.created),
+                                                 return_type='str') if s.created else None,
+                'created_by_uuid': s.created_by_uuid,
+                'expires_on': normalize_date_to_utc(date_str=str(s.expires_on),
+                                                    return_type='str') if s.expires_on else None,
+                'id': s.id,
+                'last_used_at': normalize_date_to_utc(date_str=str(s.last_used_at),
+                                                      return_type='str') if s.last_used_at else None,
+                'modified': normalize_date_to_utc(date_str=str(s.modified),
+                                                  return_type='str') if s.modified else None,
+                'modified_by_uuid': s.modified_by_uuid,
+                'name': s.name,
+                'revoked_at': normalize_date_to_utc(date_str=str(s.revoked_at),
+                                                    return_type='str') if s.revoked_at else None,
+                'revoked_by_uuid': s.revoked_by_uuid,
+                'token_class': s.token_class.name if s.token_class else None,
+                'token_hash': s.token_hash,
+                'token_id': s.token_id,
+                'uuid': s.uuid
+            }
+            service_tokens.append(data)
+        output_dict = {'service_tokens': service_tokens}
+        output_json = json.dumps(output_dict, indent=2)
+        # print(json.dumps(output_dict, indent=2))
+        with open(BACKUP_DATA_DIR + '/service_tokens-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
+            outfile.write(output_json)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
 # export sshkeys as JSON output file
 def dump_sshkeys_data():
     """
@@ -1479,6 +1775,102 @@ def dump_storage_sites_data():
         output_json = json.dumps(output_dict, indent=2)
         # print(json.dumps(storage_sites, indent=2))
         with open(BACKUP_DATA_DIR + '/storage_sites-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
+            outfile.write(output_json)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+# export task_definitions as JSON output file
+def dump_task_definitions_data():
+    """
+    TaskDefinition(BaseMixin, TimestampMixin, TrackingMixin, db.Model)
+    - created = db.Column(db.DateTime(timezone=True), nullable=False) (TimestampMixin)
+    - created_by_uuid = db.Column(db.String(), nullable=True) (TrackingMixin)
+    - description = db.Column(db.String(), nullable=True)
+    - enabled = db.Column(db.Boolean, default=True, server_default=db.text('true'), nullable=False)
+    - id = db.Column(db.Integer, nullable=False, primary_key=True)
+    - last_run_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    - max_runtime = db.Column(db.Integer(), nullable=True)
+    - metadata_json = db.Column(JSONB, nullable=True)
+    - modified = db.Column(db.DateTime(timezone=True), nullable=True) (TimestampMixin)
+    - modified_by_uuid = db.Column(db.String(), nullable=True) (TrackingMixin)
+    - name = db.Column(db.String(), nullable=False)
+    - next_run_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    - schedule_expr = db.Column(db.String(), nullable=False)
+    - schedule_kind = db.Column(db.Enum(EnumTaskScheduleKind), default=EnumTaskScheduleKind.interval, nullable=False)
+    - singleton_key = db.Column(db.String(), nullable=False)
+    - uuid = db.Column(db.String(), primary_key=False, nullable=False)
+    """
+    try:
+        task_definitions = []
+        fab_task_definitions = TaskDefinition.query.order_by('id').all()
+        for t in fab_task_definitions:
+            data = {
+                'created': normalize_date_to_utc(date_str=str(t.created), return_type='str') if t.created else None,
+                'created_by_uuid': t.created_by_uuid,
+                'description': t.description,
+                'enabled': t.enabled,
+                'id': t.id,
+                'last_run_at': normalize_date_to_utc(date_str=str(t.last_run_at),
+                                                     return_type='str') if t.last_run_at else None,
+                'max_runtime': t.max_runtime,
+                'metadata_json': t.metadata_json,
+                'modified': normalize_date_to_utc(date_str=str(t.modified), return_type='str') if t.modified else None,
+                'modified_by_uuid': t.modified_by_uuid,
+                'name': t.name,
+                'next_run_at': normalize_date_to_utc(date_str=str(t.next_run_at),
+                                                     return_type='str') if t.next_run_at else None,
+                'schedule_expr': t.schedule_expr,
+                'schedule_kind': t.schedule_kind.name,
+                'singleton_key': t.singleton_key,
+                'uuid': t.uuid
+            }
+            task_definitions.append(data)
+        output_dict = {'task_definitions': task_definitions}
+        output_json = json.dumps(output_dict, indent=2)
+        # print(json.dumps(output_dict, indent=2))
+        with open(BACKUP_DATA_DIR + '/task_definitions-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
+            outfile.write(output_json)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+# export task_runs as JSON output file
+def dump_task_runs_data():
+    """
+    TaskRun(BaseMixin, db.Model)
+    - error_json = db.Column(JSONB, nullable=True)
+    - finished_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    - id = db.Column(db.Integer, nullable=False, primary_key=True)
+    - result_json = db.Column(JSONB, nullable=True)
+    - started_at = db.Column(db.DateTime(timezone=True), server_default=db.func.now(), nullable=False)
+    - status = db.Column(db.Enum(EnumTaskRunStatus), default=EnumTaskRunStatus.running, nullable=False)
+    - task_definition_id = db.Column(db.Integer, db.ForeignKey('task_definitions.id'), index=True, nullable=True)
+    - uuid = db.Column(db.String(), primary_key=False, nullable=False)
+    - worker_id = db.Column(db.String(), nullable=True)
+    """
+    try:
+        task_runs = []
+        fab_task_runs = TaskRun.query.order_by('id').all()
+        for r in fab_task_runs:
+            data = {
+                'error_json': r.error_json,
+                'finished_at': normalize_date_to_utc(date_str=str(r.finished_at),
+                                                     return_type='str') if r.finished_at else None,
+                'id': r.id,
+                'result_json': r.result_json,
+                'started_at': normalize_date_to_utc(date_str=str(r.started_at),
+                                                    return_type='str') if r.started_at else None,
+                'status': r.status.name,
+                'task_definition_id': r.task_definition_id,
+                'uuid': r.uuid,
+                'worker_id': r.worker_id
+            }
+            task_runs.append(data)
+        output_dict = {'task_runs': task_runs}
+        output_json = json.dumps(output_dict, indent=2)
+        # print(json.dumps(output_dict, indent=2))
+        with open(BACKUP_DATA_DIR + '/task_runs-v{0}.json'.format(__API_VERSION__), 'w') as outfile:
             outfile.write(output_json)
     except Exception as exc:
         consoleLogger.error(exc)
@@ -1698,9 +2090,29 @@ if __name__ == '__main__':
     consoleLogger.info('dump core_api_metrics table')
     dump_core_api_metrics_data()
 
+    #  public | domain_events             | table | postgres
+    consoleLogger.info('dump domain_events table')
+    dump_domain_events_data()
+
+    #  public | email_outbox              | table | postgres
+    consoleLogger.info('dump email_outbox table')
+    dump_email_outbox_data()
+
+    #  public | email_templates           | table | postgres
+    consoleLogger.info('dump email_templates table')
+    dump_email_templates_data()
+
+    #  public | fabric_operations         | table | postgres
+    consoleLogger.info('dump fabric_operations table')
+    dump_fabric_operations_data()
+
     #  public | groups                    | table | postgres
     consoleLogger.info('dump groups table')
     dump_groups_data()
+
+    #  public | job_queue                 | table | postgres
+    consoleLogger.info('dump job_queue table')
+    dump_job_queue_data()
 
     #  public | people                    | table | postgres
     consoleLogger.info('dump people table')
@@ -1786,6 +2198,10 @@ if __name__ == '__main__':
     consoleLogger.info('dump quotas table')
     dump_quotas_data()
 
+    #  public | service_tokens            | table | postgres
+    consoleLogger.info('dump service_tokens table')
+    dump_service_tokens_data()
+
     #  public | sshkeys                   | table | postgres
     consoleLogger.info('dump sshkeys table')
     dump_sshkeys_data()
@@ -1797,6 +2213,14 @@ if __name__ == '__main__':
     #  public | storage_sites             | table | postgres
     consoleLogger.info('dump storage_sites table')
     dump_storage_sites_data()
+
+    #  public | task_definitions          | table | postgres
+    consoleLogger.info('dump task_definitions table')
+    dump_task_definitions_data()
+
+    #  public | task_runs                 | table | postgres
+    consoleLogger.info('dump task_runs table')
+    dump_task_runs_data()
 
     #  public | task_timeout_tracker      | table | postgres
     consoleLogger.info('dump task_timeout_tracker table')

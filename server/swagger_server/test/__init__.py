@@ -1,16 +1,13 @@
-import logging
+"""Test package for the FABRIC Core API.
 
-import connexion
-from flask_testing import TestCase
+The legacy ``nose`` + ``flask_testing`` controller tests were retired in favor of
+a ``pytest``-based scaffold (the ``test_*`` modules in this package), which grows
+alongside the core-api modernization. This package intentionally performs no
+imports at collection time so that test discovery never depends on:
 
-from swagger_server.encoder import JSONEncoder
+* ``flask_testing`` — pins ``from flask import json_available``, removed in Flask 2.x.
+* ``nose`` — imports the stdlib ``imp`` module, removed in Python 3.12.
 
-
-class BaseTestCase(TestCase):
-
-    def create_app(self):
-        logging.getLogger('connexion.operation').setLevel('ERROR')
-        app = connexion.App(__name__, specification_dir='../swagger/')
-        app.app.json_encoder = JSONEncoder
-        app.add_api('swagger.yaml')
-        return app.app
+Run the suite with ``uv run pytest`` (see ``[tool.pytest.ini_options]`` in
+``pyproject.toml`` for ``pythonpath``/``testpaths`` configuration).
+"""

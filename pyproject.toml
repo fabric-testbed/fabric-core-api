@@ -1,6 +1,6 @@
 [project]
 name = "fabric-core-api"
-version = "1.11.8"
+version = "2.0.0b1"
 description = "FABRIC Core API — User Information Service and Project Registry"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -11,9 +11,10 @@ authors = [
 
 # Runtime dependencies
 dependencies = [
+    "APScheduler>=3.10,<4",       # background task worker scheduler (worker.py)
     "connexion==2.14.2",
     "fabric-comanage-api==0.4.0",   # 0.3.0: POST no longer retried (duplicate-create risk)
-    "fabric_fss_utils>=1.7.0",     # 1.7.0 drops authlib (critical/high advisories, unused by us)
+    "fabric_fss_utils>=1.7.0",     # 1.7.0 drops authlib (9 advisories, unused by us)
     "Flask-Migrate==4.1.0",
     "Flask-SQLAlchemy==3.1.1",
     "psycopg2-binary",
@@ -40,11 +41,30 @@ package = false
 # Install with:    uv sync --group dev
 # Default sync:    uv sync             (runtime deps only)
 [dependency-groups]
+# Test scaffold is pytest-based. The legacy nose + flask_testing controller
+# tests were retired (nose imports the removed `imp` on Py3.12; flask_testing
+# imports `json_available`, removed in Flask 2.x) in favor of the pytest suite
+# under server/swagger_server/test/.
 dev = [
-    "flask_testing==0.8.0",
+    "pytest>=8",
+    "schemathesis",               # OpenAPI contract/property testing (pytest-based)
     "coverage>=4.0.3",
-    "nose>=1.3.7",
-    "pluggy>=0.3.1",
-    "randomize>=0.13",
     "sqlalchemy-stubs",           # type stubs (dev-only)
 ]
+# Step-14 FastAPI pilot (server/fabric_api/). Opt-in so the default dev env is
+# unchanged; pilot tests importorskip these. Install: uv sync --group dev --group pilot
+pilot = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "pydantic>=2",
+    "asyncpg>=0.29",
+    "greenlet",                   # SQLAlchemy asyncio needs it; its conditional dep skips macOS arm64
+]
+
+[tool.pytest.ini_options]
+# `server` on the path so `import swagger_server...` resolves (matches the
+# PYTHONPATH=./server convention from env.template) without per-invocation env.
+pythonpath = ["server"]
+testpaths = ["server/swagger_server/test", "tests/ops"]
+python_files = ["test_*.py"]
+addopts = "-ra"

@@ -8,8 +8,8 @@ from swagger_server.database.db import db
 from swagger_server.database.models.core_api_metrics import EnumEvents, EnumEventTypes
 from swagger_server.database.models.people import FabricGroups, FabricPeople, FabricRoles, UserSubjectIdentifiers
 from swagger_server.database.models.projects import FabricProjects, EnumProjectTypes
-from swagger_server.response_code.comanage_utils import api, create_comanage_role, delete_comanage_role, \
-    is_fabric_active_user, update_email_addresses, update_org_affiliation, update_people_identifiers, \
+from swagger_server.response_code.comanage_utils import IncompleteRefresh, api, create_comanage_role, delete_comanage_role, \
+    failed_on_transport, is_fabric_active_user, update_email_addresses, update_org_affiliation, update_people_identifiers, \
     update_people_roles, update_user_org_affiliations, update_user_subject_identities
 from swagger_server.response_code.core_api_utils import add_core_api_event, is_valid_uuid
 from swagger_server.response_code.preferences_utils import create_people_preferences
@@ -46,25 +46,11 @@ def get_person_by_login_claims() -> tuple[FabricPeople | Any, Any | None]:
                     id=fab_person_id.people_id
                 ).first()
             else:
-                # check COmanage for user by sub
-                co_person = api.copeople_view_per_identifier(
-                    identifier=claims_sub, distinct_by_id=True
-                ).get('CoPeople', [])
-                if co_person:
-                    # co_person exists - try to get fab_person by co_person_id
-                    fab_person = FabricPeople.query.filter(
-                        FabricPeople.co_person_id == co_person[0].get('Id')
-                    ).one_or_none()
-                    if fab_person:
-                        # fab_person exists, update person to pick up new sub from COmanage
-                        update_fabric_person(fab_person=fab_person)
-                    else:
-                        # fab_person does not exist, create a new user account from login
-                        fab_person = create_fabric_person_from_login(claims=claims)
-                else:
-                    # co_person does not exist, return empty fab_person object
-                    fab_person = FabricPeople()
-                    consoleLogger.debug('OIDC - invalid sub: {0}'.format(claims))
+                # step 13c: the shared helper is LOCAL-ONLY - no COmanage call,
+                # no create-on-miss, no sub-drift heal. First-login bootstrap is
+                # confined to check-cookie/whoami (bootstrap_person_from_login_claims)
+                fab_person = FabricPeople()
+                consoleLogger.debug('OIDC - sub not local: {0}'.format(claims))
         else:
             # sub value not part of claim information
             fab_person = FabricPeople()
@@ -75,6 +61,42 @@ def get_person_by_login_claims() -> tuple[FabricPeople | Any, Any | None]:
         fab_person = FabricPeople()
 
     return fab_person, claims.get('source')
+
+
+def bootstrap_person_from_login_claims() -> FabricPeople:
+    """First-login bootstrap + sub-drift heal (step 13c).
+
+    The COmanage lookup that used to live in get_person_by_login_claims, now
+    confined to the two login endpoints (check-cookie / whoami): resolve the
+    cookie sub against COmanage; a CoPerson matching an EXISTING local person
+    (a new sub from a new IdP identity) is healed synchronously so the caller
+    is not locked out until a worker refresh; an unknown-local CoPerson is
+    created; no CoPerson returns an empty person (enrollment required).
+    """
+    fab_person = FabricPeople()
+    try:
+        claims = vouch_get_custom_claims()
+        claims_sub = claims.get('sub', None)
+        if claims_sub:
+            co_person = api.copeople_view_per_identifier(
+                identifier=claims_sub, distinct_by_id=True
+            ).get('CoPeople', [])
+            if co_person:
+                existing = FabricPeople.query.filter(
+                    FabricPeople.co_person_id == co_person[0].get('Id')
+                ).one_or_none()
+                if existing:
+                    # returning user with a new sub - adopt it now
+                    update_fabric_person(fab_person=existing)
+                    fab_person = existing
+                else:
+                    fab_person = create_fabric_person_from_login(claims=claims)
+            else:
+                consoleLogger.debug('OIDC - invalid sub: {0}'.format(claims))
+    except Exception as exc:
+        details = 'Oops! something went wrong with bootstrap_person_from_login_claims(): {0}'.format(exc)
+        consoleLogger.error(details)
+    return fab_person
 
 
 def create_fabric_person_from_login(claims: dict = None) -> FabricPeople:
@@ -246,7 +268,7 @@ def create_fabric_person_from_co_person_id(co_person_id: int = None) -> FabricPe
     return fab_person
 
 
-def update_fabric_person(fab_person: FabricPeople = None):
+def update_fabric_person(fab_person: FabricPeople = None, fail_on_partial: bool = False) -> bool:
     """
     Updated attributes if found to be missing or different than expected
     - bastion_login - generated from email:email and openid:sub
@@ -263,15 +285,24 @@ def update_fabric_person(fab_person: FabricPeople = None):
     - roles - array of fabric_roles
     - updated - timestamp user was last updated against COmanage
     """
+    failed_steps = []
     try:
-        # update email_addresses
-        update_email_addresses(fab_person_id=fab_person.id, co_person_id=fab_person.co_person_id)
-        # update co_person_roles
-        update_people_roles(fab_person_id=fab_person.id, co_person_id=fab_person.co_person_id)
-        # update user subject identifiers
-        update_user_subject_identities(fab_person=fab_person)
-        # update user org affiliation
-        update_user_org_affiliations(fab_person=fab_person)
+        # Stop at the first transport failure when strict: the rest would fail the
+        # same way, and against a hung registry each step costs about two minutes,
+        # so running all four outlasts the job's lease.
+        for step, refresh_step in (
+                ('update_email_addresses', lambda: update_email_addresses(
+                    fab_person_id=fab_person.id, co_person_id=fab_person.co_person_id)),
+                ('update_people_roles', lambda: update_people_roles(
+                    fab_person_id=fab_person.id, co_person_id=fab_person.co_person_id)),
+                ('update_user_subject_identities', lambda: update_user_subject_identities(fab_person=fab_person)),
+                ('update_user_org_affiliations', lambda: update_user_org_affiliations(fab_person=fab_person))):
+            if not refresh_step():
+                failed_steps.append(step)
+                if fail_on_partial and failed_on_transport(step):
+                    break
+        if failed_steps and fail_on_partial:
+            raise IncompleteRefresh(failed_steps)
         # ensure project roles are properly set.
         # As of v1.10.0, project_creators is no longer derived from a COmanage
         # role suffix — creator membership is written directly to the
@@ -294,22 +325,40 @@ def update_fabric_person(fab_person: FabricPeople = None):
                         if fab_person not in fab_project.token_holders:
                             fab_project.token_holders.append(fab_person)
         # check for token holders that are no longer project members
-        verify_token_holder_membership(fab_person=fab_person)
+        if not verify_token_holder_membership(fab_person=fab_person):
+            failed_steps.append('verify_token_holder_membership')
+            if fail_on_partial:
+                raise IncompleteRefresh(failed_steps)
         # determine if user is active
         fab_person.active = False
         for role in fab_person.roles:
             if role.name == os.getenv('COU_NAME_ACTIVE_USERS') and role.status == 'Active':
                 fab_person.active = True
                 break
+        # set Jupyterhub role before stamping the refresh complete; in strict
+        # worker mode a failed external role write must retry rather than freshen
+        # the COmanage mirror timestamp.
+        if not set_jupyterhub_role(fab_person=fab_person):
+            failed_steps.append('set_jupyterhub_role')
+            if fail_on_partial:
+                raise IncompleteRefresh(failed_steps)
         # set updated timestamp
         fab_person.updated = datetime.now(timezone.utc)
         # commit changes
         db.session.commit()
-        # set Jupyterhub role
-        set_jupyterhub_role(fab_person=fab_person)
+        if failed_steps:
+            consoleLogger.error(
+                'update_fabric_person() incomplete refresh steps: {0}'.format(
+                    ', '.join(failed_steps)))
+            return False
+        return True
     except Exception as exc:
+        db.session.rollback()
         details = 'Oops! something went wrong with update_fabric_person(): {0}'.format(exc)
         consoleLogger.error(details)
+        if fail_on_partial:
+            raise
+        return False
 
 
 def get_people_roles_as_self(people_roles: [FabricRoles] = None) -> [object]:
@@ -385,24 +434,34 @@ def generate_gecos(fab_person: FabricPeople) -> str:
     ])
 
 
-def verify_token_holder_membership(fab_person: FabricPeople):
+def verify_token_holder_membership(fab_person: FabricPeople) -> bool:
     """
     Remove user from token holders group if they no longer have a role in the project
     """
-    role_names = [r.name for r in fab_person.roles]
-    for role in fab_person.roles:
-        if role.name.endswith('-tk'):
-            project_uuid = role.name[:-3]
-            p_count = sum(project_uuid in r for r in role_names)
-            if p_count < 2:
-                fab_project = FabricProjects.query.filter_by(uuid=project_uuid).one_or_none()
-                fab_group = FabricGroups.query.filter_by(name=role.name).one_or_none()
-                if fab_project and fab_group:
-                    remove_project_token_holders(api_user=fab_person, fab_project=fab_project, fab_group=fab_group,
-                                                 token_holders=[str(fab_person.uuid)])
+    success = True
+    try:
+        role_names = [r.name for r in fab_person.roles]
+        for role in fab_person.roles:
+            if role.name.endswith('-tk'):
+                project_uuid = role.name[:-3]
+                p_count = sum(project_uuid in r for r in role_names)
+                if p_count < 2:
+                    fab_project = FabricProjects.query.filter_by(uuid=project_uuid).one_or_none()
+                    fab_group = FabricGroups.query.filter_by(name=role.name).one_or_none()
+                    if fab_project and fab_group:
+                        if not remove_project_token_holders(api_user=fab_person, fab_project=fab_project,
+                                                            fab_group=fab_group,
+                                                            token_holders=[str(fab_person.uuid)]):
+                            success = False
+        return success
+    except Exception as exc:
+        db.session.rollback()
+        details = 'Oops! something went wrong with verify_token_holder_membership(): {0}'.format(exc)
+        consoleLogger.error(details)
+        return False
 
 
-def set_jupyterhub_role(fab_person: FabricPeople):
+def set_jupyterhub_role(fab_person: FabricPeople) -> bool:
     # set Jupyterhub role
     jhub_group = FabricGroups.query.filter_by(name=os.getenv('COU_NAME_JUPYTERHUB')).one_or_none()
     roles = [r.name for r in fab_person.roles]
@@ -419,14 +478,16 @@ def set_jupyterhub_role(fab_person: FabricPeople):
             break
     # in_a_project = any([is_valid_uuid(r[:-3]) for r in roles])
     if in_a_project and not in_jupyterhub:
-        create_comanage_role(fab_person=fab_person, fab_group=jhub_group)
+        return create_comanage_role(fab_person=fab_person, fab_group=jhub_group)
     elif not in_a_project and in_jupyterhub:
         jupyter_role = FabricRoles.query.filter(
             FabricRoles.name == os.getenv('COU_NAME_JUPYTERHUB'),
             FabricRoles.people_id == fab_person.id
         ).one_or_none()
         if jupyter_role:
-            delete_comanage_role(co_person_role_id=jupyter_role.co_person_role_id)
+            return delete_comanage_role(co_person_role_id=jupyter_role.co_person_role_id)
         else:
             details = 'Unable to remove Jupyterhub role for user: {0}'.format(fab_person.uuid)
             consoleLogger.error(details)
+            return False
+    return True

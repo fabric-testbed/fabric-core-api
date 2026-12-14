@@ -4,7 +4,8 @@ Version changelog and migration information
 
 ## Table of Contents
 
-- [v1.11.8](#v1118) - released TBD
+- [v2.0.0-beta.1](#v200-beta1) - released TBD (first public 2.x pre-release)
+- [v1.11.8](#v1118) - released TBD (last 1.x release)
 - [v1.11.7](#v1117) - released TBD
 - [v1.11.6](#v1116) - released TBD
 - [v1.11.5](#v1115) - released TBD
@@ -20,6 +21,39 @@ Version changelog and migration information
 - [v1.4.1](#v141) - released 02/07/2023
 - [v1.4.0](#v140) - released 01/23/2023
 - [v1.3.0](#v130) - released 08/29/2022
+
+### <a name="v200-beta1"></a>v2.0.0-beta.1
+
+Deployed on: TBD. FABRIC's own tiers already run the 2.x line; they report `2.0.0-beta.1` from their next rebuild.
+
+First public pre-release of the 2.x line, and the first public release since v1.11.8. It contains every 1.11.x fix through v1.11.8. **Schema change: yes.** Upgrading from 1.11.x requires the reference migrations in [`v1_10_0_to_v2_0_0/`](./v1_10_0_to_v2_0_0/README.md) and the seeding order in the top-level README ("Upgrading from 1.11.x"). 1.11.x is end of life. `2.0.0` will be tagged once every route has moved to FastAPI and Connexion is retired. Until then, further caller-visible changes are expected (see "Still to come").
+
+**Runtime**
+
+- A `worker` service runs all periodic and background work: task catalog (`task_definitions`) with run history, a job queue with leases and a dead-letter queue, email through a `domain_events` → `email_outbox` pipeline, and COmanage sagas. The worker elects a leader with a Postgres advisory lock, so running more than one replica is safe. Request handlers no longer send email or start background threads.
+- A `fastapi-server` service runs from the same image. Nginx sends each method and path to it or to Connexion through the `$fastapi_route` map. Route groups move one at a time, with parity checks against the Connexion responses.
+
+**Caller-visible changes from 1.11.x**
+
+- auth: eight operations that used to accept a request without credentials now require a cookie or a bearer token (401). Quotas authorization failures now return 403 instead of 401.
+- auth: on cookie-only (`@login_required`) operations, an `Authorization` header no longer replaces the identity in the Vouch session cookie.
+- auth: managed service tokens (`/admin/service-tokens`): hashed, scoped, rotatable and revocable. The static environment tokens are still accepted. They are deprecated and will be removed before `2.0.0`.
+- CORS: origins are checked against an allowlist in both Nginx and the app. The session cookie is `Secure`.
+- `/start` is removed (404). The background thread it started is replaced by the worker.
+- reads: `GET /people/{uuid}` and `GET /projects/{uuid}` no longer write or call COmanage. Person refresh runs as a worker job, and project expiry and retirement run as a periodic task, so a project can stay nominally active for up to one task cadence after it expires. `check-cookie` and `whoami` still create the person record at first login.
+- status codes: duplicate conflicts return `409` (before: `400`, or a `500` on a race), for example sshkeys, storage and quotas duplicates. A PATCH on a project that has an operation in flight returns `423` before any field is applied.
+- writes: project create and quotas mutations accept `Prefer: respond-async` and then return `202` with an operation URL (`/admin/operations/{uuid}`). Without the header they keep the synchronous `200`/`201`. Quotas mutations accept an `Idempotency-Key`.
+- admin APIs (facility operators): `/admin/tasks`, `/admin/task-runs`, `/admin/jobs`, `/admin/operations`, `/admin/email/outbox`, `/admin/email/templates`, `/admin/service-tokens`, `/admin/worker/health`.
+- sshkeys: hardened validation of uploaded public keys (W18).
+
+**Still to come before `2.0.0`:** the remaining route groups move to FastAPI (projects last); HEAD/OPTIONS move to FastAPI; the spec becomes generated from code instead of `swagger.yaml`; the bastion secret moves from the query string to a header; the static environment tokens are removed, each with a 90-day window. Connexion, uWSGI and the generated server stub are then retired.
+
+**W19 - ML-DSA stage 0** (fabric-core-api-dev#375). Lets Credential Manager publish a post-quantum key in `/credmgr/certs` with no effect on Core API. It does not verify ML-DSA tokens (that is W15 as enlarged by #376).
+
+- fix: both PSK fetchers (`response_code/auth_cache_utils.py`, `fabric_api/security/auth_cache.py`) store the first `kty == "RSA"` key in `/certs` instead of the first listed key. The stored row is unchanged: one RSA JWK. A key set with no RSA key fails the fetch and leaves the stored key as it was.
+- config: nginx `large_client_header_buffers 4 32k` (http level, so every server block) and uvicorn `--h11-max-incomplete-event-size 32768`. Before, nginx refused a header line over 8 KB with a 400; that was true of the template and of tiers whose `default.conf` lacks the directive, not of uis (hand-edited, already `4 64k`). The effective ceiling is 32 KB for the whole header block (uWSGI `buffer-size` and h11 cap it, `X-Vouch-*` headers included), so a token can use 32 KB minus the other headers. uWSGI was already at 32768.
+- Deploy: nginx needs a reload (`nginx -s reload`), not a restart; the FastAPI container must be recreated to take the uvicorn flag. Tier confs are hand-edited: alpha-6 and beta-3 add the 32k line (check first whether it is already set; a duplicate fails `nginx -t`); uis keeps its `4 64k` and gets no added line. Check with a 12 KB `Authorization` header through nginx on a legacy and a FastAPI path (the application's 401); this also covers vouch's `auth_request /validate` hop. Rollback is the previous image and a reload; the cache row is the same shape either way.
+- Operator items: before closing #375, measure the largest real token on production (it gates Credential Manager changing `jwt-algorithm`, not this deploy); when deployed on every tier, comment on system-service-utils#44.
 
 ### <a name="v1118"></a>v1.11.8
 

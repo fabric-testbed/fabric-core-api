@@ -33,7 +33,7 @@ vouch:
         secret: vouch_jwt_secret
 
     cookie:
-        secure: false          # set true in production (requires HTTPS)
+        secure: true           # HTTPS-only cookie (the stack terminates TLS at nginx:8443)
         domain: 127.0.0.1      # must match the domain users access
         name: vouch_cookie_name
 

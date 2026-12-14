@@ -39,12 +39,20 @@ PUBLIC_UUID = "22222222-2222-4222-8222-222222222222"
 
 
 def _project(uuid, is_public):
-    """A row with every attribute the anonymous branch reads."""
+    """A row with every attribute the anonymous branch reads.
+
+    is_locked/review_required are read on v2 only: W8 stopped the anonymous
+    branch from wiring ProjectsOne constructor defaults and made it report the
+    row instead. They are seeded to the OPPOSITE of those defaults
+    (false/true) so a regression to the defaults is visible.
+    """
     return SimpleNamespace(
         id=1,
         uuid=uuid,
         active=True,
         is_public=is_public,
+        is_locked=True,
+        review_required=False,
         name="Project",
         description="Description",
         communities=[SimpleNamespace(community="Research")],
@@ -109,6 +117,9 @@ class TestAnonymousProjectDisclosure(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(response.results[0].uuid, PUBLIC_UUID)
         self.assertEqual(response.results[0].name, "Project")
+        # W8: reported from the row, not from the ProjectsOne defaults
+        self.assertIs(response.results[0].is_locked, True)
+        self.assertIs(response.results[0].review_required, False)
 
     def test_private_project_leaks_no_attributes_on_denial(self):
         """A 403 body must not carry the row's own fields.

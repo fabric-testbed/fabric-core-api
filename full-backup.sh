@@ -130,11 +130,13 @@ if [[ "${USE_DOCKER_DB}" == "true" ]]; then
     # Custom format dump — pg_restore compatible
     docker exec -e PGPASSWORD="${POSTGRES_PASSWORD:-}" "${DB_CONTAINER}" \
         pg_dump -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" -Fc \
+        --exclude-table-data=worker_heartbeats \
         > "${BACKUP_DIR}/database/${POSTGRES_DB}-${TIMESTAMP}.dump"
 
     # Plain SQL dump — human-readable, portable
     docker exec -e PGPASSWORD="${POSTGRES_PASSWORD:-}" "${DB_CONTAINER}" \
         pg_dump -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" --clean --if-exists \
+        --exclude-table-data=worker_heartbeats \
         > "${BACKUP_DIR}/database/${POSTGRES_DB}-${TIMESTAMP}.sql"
 else
     log "Dumping PostgreSQL database (pg_dump)..."
@@ -145,6 +147,7 @@ else
         -U "${POSTGRES_USER}" \
         -d "${POSTGRES_DB}" \
         -Fc \
+        --exclude-table-data=worker_heartbeats \
         -f "${BACKUP_DIR}/database/${POSTGRES_DB}-${TIMESTAMP}.dump"
 
     log "Dumping PostgreSQL database (plain SQL for portability)..."
@@ -154,6 +157,7 @@ else
         -U "${POSTGRES_USER}" \
         -d "${POSTGRES_DB}" \
         --clean --if-exists \
+        --exclude-table-data=worker_heartbeats \
         -f "${BACKUP_DIR}/database/${POSTGRES_DB}-${TIMESTAMP}.sql"
 fi
 

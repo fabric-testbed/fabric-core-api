@@ -1,17 +1,17 @@
 """A revoked CM token stays revoked under every encoding PyJWT still verifies.
 
 The TRL holds sha256 of each token as the Credential Manager issued it, and
-``decorators.validate_authorization_token`` hashes the presented string. Any
-re-encoding the JWT library accepts therefore re-mints a revoked token
-(Dependabot #33, CVE-2026-102269): PyJWT <=2.13 verified signatures with
-altered unused low bits in the final base64url character, and 2.15.1 verifies
-a signature with trailing ``=`` padding. These drive the real decode +
-revocation chain with a locally generated RS256 key, a fake PSK row and a
-patched TRL — no DB, no network.
+both bearer paths (legacy ``decorators.validate_authorization_token`` and the
+FastAPI ``cm_token`` pair) hash the presented string. Any re-encoding the JWT
+library accepts therefore re-mints a revoked token (Dependabot #33,
+CVE-2026-102269): PyJWT <=2.13 verified signatures with altered unused low
+bits in the final base64url character, and 2.15.1 verifies a signature with
+trailing ``=`` padding. These drive the real decode + revocation chain on both
+stacks with a locally generated RS256 key — no DB, no network.
 """
 
+import asyncio
 import hashlib
-from types import SimpleNamespace
 
 import flask
 import jwt
@@ -54,51 +54,111 @@ def _trl(*tokens):
     return [hashlib.sha256(t.encode()).hexdigest() for t in tokens]
 
 
+# ---------------------------------------------------------------------------
+# legacy (Flask/Connexion) bearer path
+# ---------------------------------------------------------------------------
+
+
 @pytest.fixture
-def validate(monkeypatch):
+def legacy(monkeypatch):
     for var in (
         "ANSIBLE_AUTHORIZATION_TOKEN",
         "READONLY_AUTHORIZATION_TOKEN",
         "SERVICES_AUTHORIZATION_TOKEN",
     ):
         monkeypatch.delenv(var, raising=False)
-    psk = SimpleNamespace(
-        value=jwt.algorithms.RSAAlgorithm.to_jwk(_KEY.public_key()),
-        timed_out=lambda: False,
+    monkeypatch.setattr(
+        decorators, "get_cached_public_signing_key", lambda: _KEY.public_key()
     )
-    query = SimpleNamespace(
-        filter_by=lambda **kw: SimpleNamespace(one_or_none=lambda: psk)
-    )
-    monkeypatch.setattr(decorators, "TaskTimeoutTracker", SimpleNamespace(query=query))
     trl = []
     monkeypatch.setattr(decorators, "get_token_revocation_list", lambda: trl)
 
-    def run(token):
+    def validate(token):
         with flask.Flask(__name__).test_request_context("/projects"):
             return decorators.validate_authorization_token("Bearer " + token)
 
-    run.trl = trl
-    return run
+    return validate, trl
 
 
-def test_accepts_canonical_unrevoked_token(validate):
+def test_legacy_accepts_canonical_unrevoked_token(legacy):
+    validate, _ = legacy
     assert validate(_TOKEN) is True
 
 
-def test_denies_canonical_revoked_token(validate):
-    validate.trl.extend(_trl(_TOKEN))
+def test_legacy_denies_canonical_revoked_token(legacy):
+    validate, trl = legacy
+    trl.extend(_trl(_TOKEN))
     assert validate(_TOKEN) is False
 
 
 @pytest.mark.parametrize("variant", VARIANTS)
-def test_denies_reencoded_revoked_token(validate, variant):
-    validate.trl.extend(_trl(_TOKEN))
+def test_legacy_denies_reencoded_revoked_token(legacy, variant):
+    validate, trl = legacy
+    trl.extend(_trl(_TOKEN))
     assert validate(VARIANTS[variant](_TOKEN)) is False
 
 
+# ---------------------------------------------------------------------------
+# FastAPI bearer path (decode_cm_token + is_token_revoked, as deps/auth.py)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fastapi_path(monkeypatch):
+    # fabric_api needs the pilot group; the legacy arms above run without it
+    pytest.importorskip("fastapi")
+    from fabric_api.security import auth_cache, cm_token
+
+    async def psk(engine, session_factory):
+        return _KEY.public_key()
+
+    trl = []
+
+    async def get_trl(engine, session_factory):
+        return trl
+
+    monkeypatch.setattr(auth_cache, "get_cached_public_signing_key", psk)
+    monkeypatch.setattr(auth_cache, "get_cached_token_revocation_list", get_trl)
+
+    async def chain(token):
+        if await cm_token.decode_cm_token(None, None, token) is None:
+            return False
+        return not await cm_token.is_token_revoked(None, None, token)
+
+    return (lambda token: asyncio.run(chain(token))), trl, cm_token
+
+
+def test_fastapi_accepts_canonical_unrevoked_token(fastapi_path):
+    validate, _, _ = fastapi_path
+    assert validate(_TOKEN) is True
+
+
+def test_fastapi_denies_canonical_revoked_token(fastapi_path):
+    validate, trl, _ = fastapi_path
+    trl.extend(_trl(_TOKEN))
+    assert validate(_TOKEN) is False
+
+
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_fastapi_denies_reencoded_revoked_token(fastapi_path, variant):
+    validate, trl, _ = fastapi_path
+    trl.extend(_trl(_TOKEN))
+    assert validate(VARIANTS[variant](_TOKEN)) is False
+
+
+# ---------------------------------------------------------------------------
+# the guard itself, independent of what the library tolerates
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.parametrize("variant", ["signature-padded-==", "header-padded"])
-def test_is_token_revoked_denies_non_canonical_even_with_empty_trl(validate, variant):
-    assert decorators.is_token_revoked(VARIANTS[variant](_TOKEN)) is True
+def test_is_token_revoked_denies_non_canonical_even_with_empty_trl(
+    legacy, fastapi_path, variant
+):
+    token = VARIANTS[variant](_TOKEN)
+    assert decorators.is_token_revoked(token) is True
+    _, _, cm_token = fastapi_path
+    assert asyncio.run(cm_token.is_token_revoked(None, None, token)) is True
 
 
 def test_altered_low_bits_rejected_by_library():

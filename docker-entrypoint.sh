@@ -25,6 +25,32 @@ if [[ "$1" == 'run_server' ]]; then
 
     # The venv is populated at image build time via `uv sync` (see Dockerfile).
     exec uwsgi --virtualenv /code/.venv --ini server/core-api.ini
+elif [[ "$1" == 'run_worker' ]]; then
+    source .env
+
+    # Dedicated leader-elected background task worker (SSH-key-expiry checks,
+    # etc.). Its lifecycle IS the schedule's lifecycle — it replaces the retired
+    # unauthenticated GET /start route. The venv is baked in at build time.
+    exec python -m swagger_server.worker
+elif [[ "$1" == 'run_fastapi' ]]; then
+    source .env
+
+    # FastAPI service (step 16b) — serves server/fabric_api from the SAME
+    # image and venv as the uWSGI arm (PYTHONPATH comes from .env, exactly as
+    # run_server/run_worker source it). Listens on the compose network only;
+    # traffic reaches it solely through nginx's $fastapi_route map, whose arms
+    # ship commented out (16c enables per tier).
+    exec uvicorn --factory fabric_api.main:create_app \
+        --host 0.0.0.0 --port 6000 --workers "${FASTAPI_WORKERS:-4}" \
+        --h11-max-incomplete-event-size 32768
+elif [[ "$1" == 'probe' ]]; then
+    source .env
+
+    # Worker container healthcheck (W5a): exits 0 only when a worker in THIS
+    # container has a fresh heartbeat AND its job_queue consumer thread is
+    # alive AND the cluster has a viable scheduler leader. Runs one lean DB
+    # query without building the Connexion app on every healthcheck interval.
+    exec python -m swagger_server.worker_probe
 else
     exec "$@"
 fi

@@ -43,7 +43,12 @@ class FabricSshKeys(BaseMixin, TimestampMixin, db.Model):
     """
     query: db.Query
     __tablename__ = 'sshkeys'
-    __table_args__ = (db.UniqueConstraint('public_key', 'people_id', name='constraint_sshkeys'),)
+    __table_args__ = (db.UniqueConstraint('public_key', 'people_id', name='constraint_sshkeys'),
+                      # step 13a: unique - the PUT precheck always enforced per-person fingerprint
+                      # uniqueness in memory; the index makes the concurrent-PUT race deterministic.
+                      # (declared HERE, not module-level: a bare Index('...', 'col') with string
+                      # names never attaches to the table, so the legacy declaration was a no-op)
+                      db.Index('idx_owner_fingerprint', 'people_id', 'fingerprint', unique=True))
     __allow_unmapped__ = True
 
     # When received from user or returned to them
@@ -65,4 +70,3 @@ class FabricSshKeys(BaseMixin, TimestampMixin, db.Model):
 
 
 Index('idx_owner_keyid_keytype', 'people_id', 'uuid', 'ssh_key_type')
-Index('idx_owner_fingerprint', 'people_id', 'fingerprint')

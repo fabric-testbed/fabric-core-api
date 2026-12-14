@@ -71,7 +71,7 @@ def core_api_events_by_start_date(start_date: datetime = None, end_date: datetim
         CoreApiEvents.event_date >= start_date,
         CoreApiEvents.event_date <= end_date,
         CoreApiEvents.event_type.in_(event_type)
-    ).order_by(CoreApiEvents.event_date.asc()).all()
+    ).order_by(CoreApiEvents.event_date.asc(), CoreApiEvents.id.asc()).all()
     for res in results:
         try:
             e = {
@@ -105,7 +105,7 @@ def core_api_events_by_people(people_uuid: str = None) -> list[str]:
     events = []
     results = CoreApiEvents.query.filter(
         CoreApiEvents.people_uuid == people_uuid,
-    ).order_by(CoreApiEvents.event_date.asc()).all()
+    ).order_by(CoreApiEvents.event_date.asc(), CoreApiEvents.id.asc()).all()
     for res in results:
         # project_add_{creator,memmber,owner,tokenholder}
         if res.event.name in [EnumEvents.project_add_creator.name, EnumEvents.project_add_member.name,
@@ -160,7 +160,7 @@ def core_api_events_by_project(project_uuid: str = None) -> list[str]:
     events = []
     results = CoreApiEvents.query.filter(
         CoreApiEvents.project_uuid == project_uuid,
-    ).order_by(CoreApiEvents.event_date.asc()).all()
+    ).order_by(CoreApiEvents.event_date.asc(), CoreApiEvents.id.asc()).all()
     for res in results:
         # project_add_{creator,memmber,owner,tokenholder}
         if res.event.name in [EnumEvents.project_add_creator.name, EnumEvents.project_add_member.name,

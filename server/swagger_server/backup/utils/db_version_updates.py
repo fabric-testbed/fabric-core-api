@@ -57,6 +57,10 @@ from swagger_server.database.models.people import FabricGroups, FabricRoles
 from swagger_server.database.models.projects import FabricProjects
 from swagger_server.database.models.quotas import EnumResourceTypes, EnumResourceUnits, FabricQuotas
 from swagger_server.database.models.storage import FabricStorage
+from swagger_server.database.models.tasks import TaskDefinition
+from swagger_server.database.models.core_api_metrics import CoreApiMetrics
+from swagger_server.database.models.tasktracker import TaskTimeoutTracker
+from swagger_server.response_code.metrics_utils import get_core_api_metrics_overview
 
 # API version of data to restore from
 api_version = '1.9.0'
@@ -319,6 +323,107 @@ def quotas_backfill_missing_resource_types():
         db.session.rollback()
 
 
+def task_definitions_backfill_last_run_from_tracker():
+    """8b: backfill task_definitions.last_run_at for the SKE task from the
+    TaskTimeoutTracker SKE row's last_updated, so the new run-history reflects the
+    last real fire. Idempotent: only sets last_run_at when it is currently NULL.
+    Requires the SKE task_definitions row to exist (seeded by init_task_tracker).
+    """
+    try:
+        definition = TaskDefinition.query.filter_by(singleton_key='ssh_key_expiry').one_or_none()
+        if definition is None:
+            consoleLogger.info('task_definitions: no SKE row (run init_task_tracker); skipping last_run_at backfill')
+            return
+        if definition.last_run_at is not None:
+            consoleLogger.info('task_definitions: SKE last_run_at already set; skipping')
+            return
+        tracker = TaskTimeoutTracker.query.filter_by(name=os.getenv('SKE_NAME')).one_or_none()
+        if tracker is None or tracker.last_updated is None:
+            consoleLogger.info('task_definitions: no SKE tracker last_updated; leaving last_run_at NULL')
+            return
+        definition.last_run_at = tracker.last_updated
+        db.session.commit()
+        consoleLogger.info('task_definitions: backfilled SKE last_run_at from tracker last_updated')
+    except Exception as exc:
+        consoleLogger.error(exc)
+        db.session.rollback()
+
+
+def task_definitions_backfill_cam_last_run_from_tracker():
+    """9a: backfill task_definitions.last_run_at for the CAM task from the
+    TaskTimeoutTracker CAM row's last_updated (stamped by the retired lazy-GET
+    refresh), so run history starts from the last real refresh. Idempotent:
+    only sets last_run_at when it is currently NULL.
+    """
+    try:
+        definition = TaskDefinition.query.filter_by(singleton_key='core_api_metrics').one_or_none()
+        if definition is None:
+            consoleLogger.info('task_definitions: no CAM row (run init_task_tracker); skipping last_run_at backfill')
+            return
+        if definition.last_run_at is not None:
+            consoleLogger.info('task_definitions: CAM last_run_at already set; skipping')
+            return
+        tracker = TaskTimeoutTracker.query.filter_by(name=os.getenv('CAM_NAME')).one_or_none()
+        if tracker is None or tracker.last_updated is None:
+            consoleLogger.info('task_definitions: no CAM tracker last_updated; leaving last_run_at NULL')
+            return
+        definition.last_run_at = tracker.last_updated
+        db.session.commit()
+        consoleLogger.info('task_definitions: backfilled CAM last_run_at from tracker last_updated')
+    except Exception as exc:
+        consoleLogger.error(exc)
+        db.session.rollback()
+
+
+def task_definitions_backfill_auth_cache_last_run_from_tracker():
+    """9c: backfill task_definitions.last_run_at for the PSK and TRL tasks from
+    their TaskTimeoutTracker rows' last_updated (stamped by the retired lazy
+    request-path refresh), so run history starts from the last real refresh.
+    Idempotent: only sets last_run_at when it is currently NULL.
+    """
+    for singleton_key, name_env, label in (
+            ('public_signing_key', 'PSK_NAME', 'PSK'),
+            ('token_revocation_list', 'TRL_NAME', 'TRL')):
+        try:
+            definition = TaskDefinition.query.filter_by(singleton_key=singleton_key).one_or_none()
+            if definition is None:
+                consoleLogger.info(
+                    'task_definitions: no {0} row (run init_task_tracker); skipping last_run_at backfill'.format(label))
+                continue
+            if definition.last_run_at is not None:
+                consoleLogger.info('task_definitions: {0} last_run_at already set; skipping'.format(label))
+                continue
+            tracker = TaskTimeoutTracker.query.filter_by(name=os.getenv(name_env)).one_or_none()
+            if tracker is None or tracker.last_updated is None:
+                consoleLogger.info(
+                    'task_definitions: no {0} tracker last_updated; leaving last_run_at NULL'.format(label))
+                continue
+            definition.last_run_at = tracker.last_updated
+            db.session.commit()
+            consoleLogger.info('task_definitions: backfilled {0} last_run_at from tracker last_updated'.format(label))
+        except Exception as exc:
+            consoleLogger.error(exc)
+            db.session.rollback()
+
+
+def core_api_metrics_overview_populate():
+    """9a: ensure a Core API metrics overview row exists before the pure-read
+    GET goes live, so anonymous clients never see an empty overview while
+    waiting for the worker's first fire. Idempotent: recomputes only when no
+    overview row exists.
+    """
+    try:
+        existing = CoreApiMetrics.query.filter_by(metrics_type='overview').first()
+        if existing is not None:
+            consoleLogger.info('core_api_metrics: overview row present; skipping populate')
+            return
+        get_core_api_metrics_overview()
+        consoleLogger.info('core_api_metrics: populated initial overview row')
+    except Exception as exc:
+        consoleLogger.error(exc)
+        db.session.rollback()
+
+
 if __name__ == '__main__':
     app.app_context().push()
 
@@ -347,3 +452,19 @@ if __name__ == '__main__':
     # Quotas: backfill any missing resource_type rows on existing projects
     consoleLogger.info('Quotas: backfilling missing resource_type rows for existing projects')
     quotas_backfill_missing_resource_types()
+
+    # Task definitions: backfill SKE last_run_at from the TaskTimeoutTracker row
+    consoleLogger.info('Task definitions: backfilling SKE last_run_at from tracker')
+    task_definitions_backfill_last_run_from_tracker()
+
+    # Task definitions: backfill CAM last_run_at from the TaskTimeoutTracker row
+    consoleLogger.info('Task definitions: backfilling CAM last_run_at from tracker')
+    task_definitions_backfill_cam_last_run_from_tracker()
+
+    # Task definitions: backfill PSK/TRL last_run_at from the TaskTimeoutTracker rows
+    consoleLogger.info('Task definitions: backfilling PSK/TRL last_run_at from trackers')
+    task_definitions_backfill_auth_cache_last_run_from_tracker()
+
+    # Core API metrics: ensure an overview row exists for the pure-read GET
+    consoleLogger.info('Core API metrics: ensuring overview row exists')
+    core_api_metrics_overview_populate()

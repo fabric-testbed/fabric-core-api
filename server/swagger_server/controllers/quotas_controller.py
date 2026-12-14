@@ -40,7 +40,7 @@ def quotas_post(body=None):  # noqa: E501
     :param body: Create a new Resource Quota
     :type body: dict | bytes
 
-    :rtype: Quotas
+    :rtype: QuotasDetails
     """
     if connexion.request.is_json:
         body = QuotasPost.from_dict(connexion.request.get_json())  # noqa: E501

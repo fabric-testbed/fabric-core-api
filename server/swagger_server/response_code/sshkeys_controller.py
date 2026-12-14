@@ -2,7 +2,7 @@ import os
 import re
 from datetime import datetime, timezone
 
-from fss_utils.sshkey import FABRICSSHKey
+from sqlalchemy.exc import IntegrityError
 
 from swagger_server.api_logger import consoleLogger
 from swagger_server.database.models.people import FabricPeople
@@ -14,11 +14,11 @@ from swagger_server.models.sshkeys_post import SshkeysPost  # noqa: E501
 from swagger_server.models.sshkeys_put import SshkeysPut
 from swagger_server.models.status200_ok_no_content import Status200OkNoContent, \
     Status200OkNoContentResults  # noqa: E501
-from swagger_server.response_code.cors_response import cors_200, cors_400, cors_403, cors_404, cors_500
+from swagger_server.response_code.cors_response import cors_200, cors_400, cors_403, cors_404, cors_409, cors_500
 from swagger_server.response_code.decorators import login_or_token_required, secret_required
 from swagger_server.response_code.people_utils import get_person_by_login_claims
-from swagger_server.response_code.sshkeys_utils import bastionkeys_by_since_date, create_sshkey, \
-    deactivate_expired_keys, delete_sshkey, garbage_collect_expired_keys, put_sshkey, sshkey_from_fab_sshkey, \
+from swagger_server.response_code.sshkeys_utils import InvalidPublicKey, bastionkeys_by_since_date, create_sshkey, \
+    delete_sshkey, parse_uploaded_public_key, put_sshkey, sshkey_from_fab_sshkey, \
     sshkeys_from_fab_person, sskeys_count_by_fabric_key_type
 from swagger_server.response_code.vouch_utils import vouch_get_custom_claims
 
@@ -60,9 +60,8 @@ def bastionkeys_get(secret, since_date):  # noqa: E501
             details = 'Exception: since_date: {0}'.format(exc)
             consoleLogger.error(details)
             return cors_400(details=details)
-        # check for expired keys and garbage collect
-        deactivate_expired_keys()
-        garbage_collect_expired_keys()
+        # expired-key deactivation + garbage collection moved to the worker's
+        # ssh_key_maintenance task (step 9b) - this GET is now a pure read
         # generate bastionkeys response
         response = Bastionkeys()
         response.results = bastionkeys_by_since_date(since_date=pdate)
@@ -195,15 +194,26 @@ def sshkeys_put(body: SshkeysPut = None):  # noqa: E501
         if key_count >= int(os.getenv('SSH_KEY_QTY_LIMIT')):
             return cors_403(details="User: '{0}' already has max number of SSH Keys of type '{1}'".format(
                 api_user.display_name, body.keytype))
-        # validate
-        fssh = FABRICSSHKey(body.public_openssh)
+        # validate: W18 normalises the line; a key the parser rejects is a 400, not a 500
+        try:
+            fssh = parse_uploaded_public_key(body.public_openssh)
+        except InvalidPublicKey as exc:
+            consoleLogger.info("sshkeys_put rejected: {0}".format(exc))
+            return cors_400(details=str(exc))
         if fssh.get_fingerprint() in [k.fingerprint for k in api_user.sshkeys]:
             details = "Duplicate Key: Fingerprint '{0}' is not unique".format(fssh.get_fingerprint())
             consoleLogger.error(details)
-            return cors_400(details=details)
+            return cors_409(details=details)
         # put SSH public key
         try:
             fab_sshkey = put_sshkey(body=body, fab_person=api_user)
+        except IntegrityError as exc:
+            # a concurrent PUT slipped past the precheck; the unique
+            # (people_id, fingerprint) index makes the duplicate deterministic
+            details = "Duplicate Key: Fingerprint '{0}' is not unique ({1})".format(
+                fssh.get_fingerprint(), type(exc).__name__)
+            consoleLogger.error(details)
+            return cors_409(details=details)
         except Exception as exc:
             details = 'Oops! something went wrong with sshkeys_put(): {0}'.format(exc)
             consoleLogger.error(details)

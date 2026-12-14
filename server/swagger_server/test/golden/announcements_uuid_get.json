@@ -1,0 +1,18 @@
+{
+  "body": "{\n  \"results\": [\n    {\n      \"announcement_type\": \"carousel\",\n      \"button\": \"Learn more\",\n      \"content\": \"Carousel with sequence zero\",\n      \"is_active\": true,\n      \"link\": \"https://example.org/c0\",\n      \"start_date\": \"2026-02-20 08:30:00+00:00\",\n      \"title\": \"Carousel zero\",\n      \"uuid\": \"a0000000-0000-4000-8000-000000000002\"\n    }\n  ],\n  \"size\": 1,\n  \"status\": 200,\n  \"type\": \"announcements.details\"\n}",
+  "dataset": "step17f2-quotas-fixture-v8",
+  "headers": {
+    "access-control-allow-credentials": "true",
+    "access-control-allow-headers": "DNT, User-Agent, X-Requested-With, If-Modified-Since, Cache-Control, Content-Type, Range, Authorization, Idempotency-Key, Prefer",
+    "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "access-control-allow-origin": "https://127.0.0.1:8443",
+    "access-control-expose-headers": "Content-Length, Content-Range, X-Error, Location",
+    "content-type": "application/json",
+    "vary": "Origin"
+  },
+  "indent": "0",
+  "operationId": "announcements_uuid_get",
+  "path": "/announcements/a0000000-0000-4000-8000-000000000002",
+  "raw_body": "{\"results\": [{\"announcement_type\": \"carousel\", \"button\": \"Learn more\", \"content\": \"Carousel with sequence zero\", \"is_active\": true, \"link\": \"https://example.org/c0\", \"start_date\": \"2026-02-20 08:30:00+00:00\", \"title\": \"Carousel zero\", \"uuid\": \"a0000000-0000-4000-8000-000000000002\"}], \"size\": 1, \"status\": 200, \"type\": \"announcements.details\"}",
+  "status_code": 200
+}

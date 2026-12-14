@@ -1,19 +1,38 @@
 import hashlib
-import json
 import os
 import re
-from datetime import datetime, timezone
 from functools import wraps
 
 import jwt
-import requests
 from flask import request
 
 from swagger_server.api_logger import consoleLogger
-from swagger_server.database.db import db
-from swagger_server.database.models.tasktracker import TaskTimeoutTracker
+from swagger_server.response_code.auth_cache_utils import (
+    get_cached_public_signing_key,
+    get_cached_token_revocation_list,
+)
 from swagger_server.response_code.cors_response import cors_401
-from swagger_server.response_code.vouch_utils import vouch_get_custom_claims
+from swagger_server.response_code.static_tokens import (
+    _constant_time_equals,
+    audit_static_token,
+    managed_token_operation_allowed,
+    record_managed_token_use,
+    resolve_static_token,
+)
+from swagger_server.response_code.vouch_utils import (
+    IdSourceEnum,
+    use_vouch_cookie_claims_for_request,
+    vouch_get_custom_claims,
+)
+
+
+def _valid_vouch_cookie_claims() -> bool:
+    claims = vouch_get_custom_claims()
+    return bool(
+        claims
+        and claims.get('source') == IdSourceEnum.COOKIE.value
+        and claims.get('sub')
+    )
 
 
 def login_required(f):
@@ -23,7 +42,11 @@ def login_required(f):
             details = 'Login required: {0}'.format(os.getenv('CORE_API_401_UNAUTHORIZED_TEXT'))
             consoleLogger.info("login_required(): {0}".format(details))
             return cors_401(details=details)
-        if not vouch_get_custom_claims():
+        # Cookie-only operations must never let an Authorization header replace
+        # the identity the route contract requires. The request-local marker is
+        # also observed by in-handler calls through get_person_by_login_claims.
+        use_vouch_cookie_claims_for_request()
+        if not _valid_vouch_cookie_claims():
             details = 'Cookie signature has expired: {0}'.format(os.getenv('CORE_API_401_UNAUTHORIZED_TEXT'))
             consoleLogger.info("login_required(): {0}".format(details))
             return cors_401(details=details)
@@ -42,7 +65,7 @@ def secret_required(f):
             details = 'Exception: {0}'.format(exc)
             consoleLogger.info("secret_required(): {0}".format(details))
             return cors_401(details=details)
-        if secret != os.getenv('SSH_KEY_SECRET'):
+        if not _constant_time_equals(secret, os.getenv('SSH_KEY_SECRET')):
             details = 'Secret required: incorrect secret provided'
             consoleLogger.info("secret_required(): {0}".format(details))
             return cors_401(details=details)
@@ -66,7 +89,8 @@ def login_or_token_required(f):
             details = 'Login or Valid Token required: {0}'.format(os.getenv('CORE_API_401_UNAUTHORIZED_TEXT'))
             consoleLogger.info("login_or_token_required(): {0}".format(details))
             return cors_401(details=details)
-        if not vouch_get_custom_claims():
+        use_vouch_cookie_claims_for_request()
+        if not _valid_vouch_cookie_claims():
             details = 'Cookie signature has expired: {0}'.format(os.getenv('CORE_API_401_UNAUTHORIZED_TEXT'))
             consoleLogger.info("login_or_token_required(): {0}".format(details))
             return cors_401(details=details)
@@ -77,35 +101,29 @@ def login_or_token_required(f):
 
 
 def validate_authorization_token(token: str) -> bool:
-    s = requests.Session()
     is_valid = False
-    # Static service tokens match only when configured; an unset env var must
-    # never validate a caller sending the literal string 'None'.
-    ansible_token = os.getenv('ANSIBLE_AUTHORIZATION_TOKEN')
-    readonly_token = os.getenv('READONLY_AUTHORIZATION_TOKEN')
-    services_token = os.getenv('SERVICES_AUTHORIZATION_TOKEN')
-    # account for Ansible script which uses a static token for now
-    if ansible_token and token == 'Bearer {0}'.format(ansible_token):
-        is_valid = True
-    # account for Read Only Auth which uses a static token for now
-    elif readonly_token and token == 'Bearer {0}'.format(readonly_token):
-        is_valid = True
-    # account for Services Auth which uses a static token for now
-    elif services_token and token == 'Bearer {0}'.format(services_token):
-        is_valid = True
+    # Static service tokens (Ansible / read-only / services) accepted as a
+    # bootstrap fallback until managed DB-backed tokens land - constant-time
+    # compare + audit log (see static_token_class()).
+    token_class, managed_record = resolve_static_token(token, expected_prefix='Bearer ')
+    if token_class is not None:
+        if managed_record is not None and not managed_token_operation_allowed(managed_record):
+            # scoped managed token, operation outside allowed_operations
+            is_valid = False
+        else:
+            if managed_record is not None:
+                record_managed_token_use(managed_record)
+            audit_static_token(
+                token_class,
+                token_uuid=managed_record.uuid if managed_record else None,
+            )
+            is_valid = True
     # Handle CM based tokens
     else:
         try:
-            psk = TaskTimeoutTracker.query.filter_by(name=os.getenv('PSK_NAME')).one_or_none()
-            if not psk.timed_out():
-                public_signing_key = jwt.PyJWK(json.loads(psk.value)).key
-            else:
-                api_call = s.get(url=os.getenv('FABRIC_CREDENTIAL_MANAGER') + '/credmgr/certs')
-                jwks = api_call.json().get('keys')[0]
-                public_signing_key = jwt.PyJWK(jwks).key
-                psk.value = json.dumps(jwks)
-                psk.last_updated = datetime.now(timezone.utc)
-                db.session.commit()
+            # worker-owned PSK cache read (step 9c) - raises when no usable
+            # stored key exists, landing in the except below (fail closed)
+            public_signing_key = get_cached_public_signing_key()
             token = token.replace('Bearer ', '')
             token_json = jwt.decode(
                 jwt=token,
@@ -122,7 +140,6 @@ def validate_authorization_token(token: str) -> bool:
                 )
             )
             is_valid = False
-    s.close()
     return is_valid
 
 
@@ -154,21 +171,6 @@ def is_token_revoked(token: str) -> bool:
 
 def get_token_revocation_list() -> [str]:
     """
-    Retrieve Token Revocation List (TRL) from CM at some interval
+    Token Revocation List (TRL) - worker-owned cache read (step 9c, fails open)
     """
-    s = requests.Session()
-    try:
-        trl = TaskTimeoutTracker.query.filter_by(name=os.getenv('TRL_NAME')).one_or_none()
-        if not trl.timed_out():
-            token_revocation_list = json.loads(trl.value)
-        else:
-            api_call = s.get(url=os.getenv('FABRIC_CREDENTIAL_MANAGER') + '/credmgr/tokens/revoke_list')
-            token_revocation_list = api_call.json().get('data')
-            trl.value = json.dumps(token_revocation_list)
-            trl.last_updated = datetime.now(timezone.utc)
-            db.session.commit()
-    except Exception as exc:
-        print(exc)
-        token_revocation_list = []
-    s.close()
-    return list(token_revocation_list)
+    return get_cached_token_revocation_list()

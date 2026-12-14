@@ -90,7 +90,7 @@ class FabricPeople(BaseMixin, TimestampMixin, db.Model):
     bastion_login = db.Column(db.String(), nullable=True)
     co_person_id = db.Column(db.Integer, nullable=True)
     display_name = db.Column(db.String(), nullable=False)
-    email_addresses = db.relationship('EmailAddresses', backref='people', lazy=True)
+    email_addresses = db.relationship('EmailAddresses', backref='people', lazy=True, order_by='EmailAddresses.id')
     eppn = db.Column(db.String(), nullable=True)
     fabric_id = db.Column(db.String(), nullable=True)
     gecos = db.Column(db.String(), nullable=True)
@@ -106,11 +106,13 @@ class FabricPeople(BaseMixin, TimestampMixin, db.Model):
     project_lead_approved = db.Column(db.Boolean, nullable=False, default=False)
     receive_promotional_email = db.Column(db.Boolean, nullable=False, default=True)
     registered_on = db.Column(db.DateTime(timezone=True), nullable=False, default=datetime.now(timezone.utc))
-    roles = db.relationship('FabricRoles', backref='people', lazy=True)
-    sshkeys = db.relationship('FabricSshKeys', backref='people', lazy=True)
+    roles = db.relationship('FabricRoles', backref='people', lazy=True, order_by='FabricRoles.id')
+    sshkeys = db.relationship('FabricSshKeys', backref='people', lazy=True, order_by='FabricSshKeys.id')
     updated = db.Column(db.DateTime(timezone=True), nullable=False)
-    user_sub_identities = db.relationship('UserSubjectIdentifiers', backref='people', lazy=True)
-    user_org_affiliations = db.relationship('UserOrgAffiliations', backref='people', lazy=True)
+    user_sub_identities = db.relationship('UserSubjectIdentifiers', backref='people', lazy=True,
+                                          order_by='UserSubjectIdentifiers.id')
+    user_org_affiliations = db.relationship('UserOrgAffiliations', backref='people', lazy=True,
+                                            order_by='UserOrgAffiliations.id')
     uuid = db.Column(db.String(), primary_key=False, nullable=False)
 
     def is_active(self) -> bool:
@@ -216,7 +218,10 @@ class UserSubjectIdentifiers(BaseMixin, db.Model):
     """
     query: db.Query
     __tablename__ = 'user_subject_identifiers'
-    __table_args__ = (db.UniqueConstraint('people_id', 'sub', name='constraint_user_subject_identifiers'),)
+    __table_args__ = (db.UniqueConstraint('people_id', 'sub', name='constraint_user_subject_identifiers'),
+                      # step 13a: sub is globally unique - people_controller/check_cookie resolve a
+                      # person FROM a bare sub, which is only sound with one owner per sub
+                      db.Index('uq_user_subject_identifiers_sub', 'sub', unique=True))
     __allow_unmapped__ = True
 
     people_id = db.Column(db.Integer, db.ForeignKey('people.id'), nullable=False)

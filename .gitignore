@@ -51,6 +51,13 @@ server/swagger_server/backup/data/*.json
 full-backup-*/
 full-backup-*.tar.gz
 
+# PostgreSQL major-upgrade work dirs and retained rollback data dirs
+pg-upgrade-*/
+pg_data.pg*/
+
+# scripts/verify-worker.sh moves the dev DB aside here (holds production-derived data)
+pg_data.verify-aside.*/
+
 
 # -----------------------------------------------------------------------------
 # 3. Secrets — environment files

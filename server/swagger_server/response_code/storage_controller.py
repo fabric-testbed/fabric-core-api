@@ -1,5 +1,7 @@
 import os
 
+from sqlalchemy.exc import IntegrityError
+
 from swagger_server.api_logger import consoleLogger, metricsLogger
 from swagger_server.database.db import db
 from swagger_server.database.models.people import FabricPeople, FabricRoles
@@ -16,18 +18,59 @@ from swagger_server.models.storage_patch import StoragePatch  # noqa: E501
 from swagger_server.models.storage_post import StoragePost  # noqa: E501
 from swagger_server.response_code import STORAGE_SITES
 from swagger_server.response_code.core_api_utils import normalize_date_to_utc
-from swagger_server.response_code.cors_response import cors_200, cors_400, cors_403, cors_404, cors_500
+from swagger_server.response_code.cors_response import cors_200, cors_400, cors_403, cors_404, cors_409, cors_500
 from swagger_server.response_code.decorators import login_or_token_required
 from swagger_server.response_code.people_utils import get_person_by_login_claims
 from swagger_server.response_code.storage_utils import create_storage_allocation_from_api, update_storage_site_list
-from swagger_server.response_code.vouch_utils import IdSourceEnum
+from swagger_server.response_code.vouch_utils import IdSourceEnum, service_token_actor_uuid
 
 # Constants
 _SERVER_URL = os.getenv('CORE_API_SERVER_URL', '')
-_STORAGE_READER_TOKEN_SOURCES = frozenset((
-    IdSourceEnum.READONLY.value,
-    IdSourceEnum.SERVICES.value,
-))
+
+
+def _actor_uuid_and_label(api_user: FabricPeople, id_source: str) -> tuple:
+    """Attribution for a storage write: (uuid to store, metrics label).
+
+    A storage_operator token has no human actor (W1b) -- the credential is the
+    actor. A managed fabt_ token attributes to its own uuid; the env bootstrap
+    token has no record to point at, so it stores nothing and is named as such
+    in the metrics line rather than being laundered into someone's uuid.
+    """
+    if id_source == IdSourceEnum.STORAGE_OPERATOR.value:
+        token_uuid = service_token_actor_uuid()
+        return token_uuid, 'tok:{0}'.format(token_uuid or 'env-storage-operator')
+    return str(api_user.uuid), 'usr:{0}'.format(api_user.uuid)
+
+
+def _storage_one_from_row(fab_storage: FabricStorage, fab_project: FabricProjects) -> Storage:
+    """The ``storage.details`` body for one allocation row.
+
+    Shared by storage_uuid_get and storage_post (17e-1, D2): the create used
+    to tail-call the DECORATED read for its 200 body, which ran the decorator
+    a second time and 403'd the storage_operator token after the row had been
+    committed. Both handlers now build the same body from the row, so a
+    human caller's POST 200 stays byte-identical to the GET.
+    """
+    storage_one = StorageOne()
+    # set required attributes for any uuid
+    storage_one.active = fab_storage.active
+    storage_one.created_on = str(fab_storage.created)
+    storage_one.expires_on = str(fab_storage.expires_on)
+    storage_one.project_name = fab_project.name
+    storage_one.project_uuid = str(fab_project.uuid)
+    storage_one.requested_by_uuid = str(
+        FabricPeople.query.filter_by(id=fab_storage.requested_by_id).one_or_none().uuid)
+    storage_one.site_list = [s.site for s in fab_storage.sites]
+    storage_one.uuid = str(fab_storage.uuid)
+    storage_one.volume_name = fab_storage.volume_name
+    storage_one.volume_size_gb = fab_storage.volume_size_gb
+    # set storage.details response
+    response = Storage()
+    response.results = [storage_one]
+    response.size = len(response.results)
+    response.status = 200
+    response.type = 'storage.details'
+    return response
 
 
 @login_or_token_required
@@ -48,10 +91,15 @@ def storage_get(offset: int = None, limit: int = None, project_uuid: str = None)
     try:
         # get api_user
         api_user, id_source = get_person_by_login_claims()
+        # W1b: storage_operator reads every allocation the way a facility
+        # operator does, but as the credential itself -- it is promoted to
+        # nobody and borrows no person's row.
+        is_storage_operator = id_source == IdSourceEnum.STORAGE_OPERATOR.value
         # Preserve the existing global read behavior only for the explicitly
         # named service-token classes. An authenticated human whose sub is not
         # known locally must not be promoted to a facility operator.
-        if not api_user.id and id_source in _STORAGE_READER_TOKEN_SOURCES:
+        reader_token_sources = (IdSourceEnum.READONLY.value, IdSourceEnum.SERVICES.value)
+        if not api_user.id and id_source in reader_token_sources:
             fac_op_ids = [r.people_id for r in
                           FabricRoles.query.filter_by(name=os.getenv('COU_NAME_FACILITY_OPERATORS'))]
             if fac_op_ids:
@@ -59,7 +107,7 @@ def storage_get(offset: int = None, limit: int = None, project_uuid: str = None)
                 if facility_operator:
                     api_user = facility_operator
         # check api_user active flag
-        if not api_user.active:
+        if not is_storage_operator and not api_user.active:
             return cors_403(
                 details="User: '{0}' is not registered as an active FABRIC user".format(api_user.display_name))
         # set page to retrieve
@@ -70,13 +118,13 @@ def storage_get(offset: int = None, limit: int = None, project_uuid: str = None)
             if fab_project:
                 results_page = FabricStorage.query.filter(
                     FabricStorage.project_id == fab_project.id
-                ).order_by(FabricStorage.volume_name).paginate(page=_page, per_page=limit, error_out=False)
+                ).order_by(FabricStorage.volume_name, FabricStorage.id).paginate(page=_page, per_page=limit, error_out=False)
             else:
                 return cors_404(details="No match for Project with uuid = '{0}'".format(project_uuid))
         else:
             results_page = FabricStorage.query.filter(
                 FabricStorage.active.is_(True)
-            ).order_by(FabricStorage.volume_name).paginate(
+            ).order_by(FabricStorage.volume_name, FabricStorage.id).paginate(
                 page=_page, per_page=limit, error_out=False)
         # set people response
         response = StorageMany()
@@ -85,7 +133,7 @@ def storage_get(offset: int = None, limit: int = None, project_uuid: str = None)
             prj = FabricProjects.query.filter_by(id=item.project_id).one_or_none()
             # check if user has permission
             if prj and (
-                    api_user.is_facility_operator() or api_user in prj.project_creators or api_user in prj.project_members or api_user in prj.project_owners):
+                    is_storage_operator or api_user.is_facility_operator() or api_user in prj.project_creators or api_user in prj.project_members or api_user in prj.project_owners):
                 # get Storage attributes
                 storage = StorageOne()
                 storage.active = item.active
@@ -152,14 +200,16 @@ def storage_post(body: StoragePost = None) -> Storage:  # noqa: E501
         # to promote ANY caller without a local api_user to the first active
         # facility-operator, which let a readonly/services token -- or any
         # authenticated user whose sub is not in the local people table --
-        # create, modify and delete persistent volumes. The ansible token now
-        # resolves to a real person upstream via first_valid_facility_operator().
-        # Read compatibility is handled explicitly in the read handlers.
-        # check api_user active flag and verify project-leads role
-        if not api_user.active or not api_user.is_facility_operator():
+        # create, modify and delete persistent volumes. W1b removed the last
+        # substitution with it: storage_operator authorizes as itself, and is
+        # the only token class granted the storage write path.
+        is_storage_operator = id_source == IdSourceEnum.STORAGE_OPERATOR.value
+        # check api_user active flag and verify facility-operator role
+        if not is_storage_operator and (not api_user.active or not api_user.is_facility_operator()):
             return cors_403(
                 details="User: '{0}' is not registered as an active FABRIC user or not in group '{1}'".format(
                     api_user.display_name, os.getenv('COU_NAME_FACILITY_OPERATORS')))
+        actor_uuid, actor_label = _actor_uuid_and_label(api_user, id_source)
         # check project_uuid
         fab_project = FabricProjects.query.filter_by(uuid=body.project_uuid).one_or_none()
         if not fab_project:
@@ -169,7 +219,7 @@ def storage_post(body: StoragePost = None) -> Storage:  # noqa: E501
                 FabricStorage.project_id == fab_project.id,
                 FabricStorage.volume_name == body.volume_name
         ).first():
-            return cors_400(details="Storage already exists (Duplicate): project_uuid='{0}', volume_name='{1}'".format(
+            return cors_409(details="Storage already exists (Duplicate): project_uuid='{0}', volume_name='{1}'".format(
                 body.project_uuid, body.volume_name))
         # check requested_by_uuid
         fab_person = FabricPeople.query.filter_by(uuid=body.requested_by_uuid).one_or_none()
@@ -181,14 +231,26 @@ def storage_post(body: StoragePost = None) -> Storage:  # noqa: E501
             return cors_400(details="Malformed input for expires_on = '{0}'".format(body.expires_on))
         # create Storage allocation
         try:
-            fab_storage = create_storage_allocation_from_api(body=body, storage_creator=api_user)
+            fab_storage = create_storage_allocation_from_api(
+                body=body, storage_creator=api_user, actor_uuid=actor_uuid, actor_label=actor_label)
             fab_storage.active = True
             db.session.commit()
+        except IntegrityError as exc:
+            # a concurrent POST slipped past the precheck; constraint_storage
+            # (project_id, volume_name) makes the duplicate deterministic
+            db.session.rollback()
+            details = "Storage already exists (Duplicate): project_uuid='{0}', volume_name='{1}' ({2})".format(
+                body.project_uuid, body.volume_name, type(exc).__name__)
+            consoleLogger.error(details)
+            return cors_409(details=details)
         except Exception as exc:
             details = 'Oops! something went wrong with storage_post(): {0}'.format(exc)
             consoleLogger.error(details)
             return cors_500(details=details)
-        return storage_uuid_get(uuid=str(fab_storage.uuid))
+        # 17e-1 (D2): answer with the row just created -- no tail call into the
+        # decorated read, which ran the decorator twice and 403'd the
+        # storage_operator token after the commit
+        return cors_200(response_body=_storage_one_from_row(fab_storage=fab_storage, fab_project=fab_project))
     except Exception as exc:
         details = 'Oops! something went wrong with storage_post(): {0}'.format(exc)
         consoleLogger.error(details)
@@ -240,27 +302,34 @@ def storage_uuid_delete(uuid: str) -> Status200OkNoContent:  # noqa: E501
         # to promote ANY caller without a local api_user to the first active
         # facility-operator, which let a readonly/services token -- or any
         # authenticated user whose sub is not in the local people table --
-        # create, modify and delete persistent volumes. The ansible token now
-        # resolves to a real person upstream via first_valid_facility_operator().
-        # Read compatibility is handled explicitly in the read handlers.
-        # check api_user active flag and verify project-leads role
-        if not api_user.active or not api_user.is_facility_operator():
+        # create, modify and delete persistent volumes. W1b removed the last
+        # substitution with it: storage_operator authorizes as itself, and is
+        # the only token class granted the storage write path.
+        is_storage_operator = id_source == IdSourceEnum.STORAGE_OPERATOR.value
+        # check api_user active flag and verify facility-operator role
+        if not is_storage_operator and (not api_user.active or not api_user.is_facility_operator()):
             return cors_403(
                 details="User: '{0}' is not registered as an active FABRIC user or not in group '{1}'".format(
                     api_user.display_name, os.getenv('COU_NAME_FACILITY_OPERATORS')))
+        _, actor_label = _actor_uuid_and_label(api_user, id_source)
         # get storage allocation by uuid
         fab_storage = FabricStorage.query.filter_by(uuid=uuid).one_or_none()
         if not fab_storage:
             return cors_404(details="No match for Storage allocation with uuid = '{0}'".format(uuid))
         # flush site_list
         update_storage_site_list(fab_storage=fab_storage, site_list=[])
-        # remove from project -- project may have already been removed by user
+        # remove from project -- the project may no longer hold the row (17e-1,
+        # §2.f: a missing projects_storage link is tolerated, not a 500)
         try:
             fab_project = FabricProjects.query.filter_by(id=fab_storage.project_id).one_or_none()
-            fab_project.project_storage.remove(fab_storage)
-            db.session.commit()
+            if fab_project and fab_storage in fab_project.project_storage:
+                fab_project.project_storage.remove(fab_storage)
+                db.session.commit()
+            else:
+                consoleLogger.info("storage_uuid_delete(): Storage: '{0}' is not held by its project".format(uuid))
         except Exception as exc:
-            consoleLogger(exc)
+            consoleLogger.error("storage_uuid_delete(): failed to detach Storage: '{0}' from its project - {1}".format(
+                uuid, exc))
         # delete FabricStorage
         details = "Storage: '{0}' has been successfully deleted".format(fab_storage.uuid)
         consoleLogger.info(details)
@@ -275,9 +344,9 @@ def storage_uuid_delete(uuid: str) -> Status200OkNoContent:  # noqa: E501
         response.status = 200
         response.type = 'no_content'
         # metrics log - Storage was deleted:
-        log_msg = 'Storage event stg:{0} delete by usr:{1}'.format(
+        log_msg = 'Storage event stg:{0} delete by {1}'.format(
             str(fab_storage.uuid),
-            str(api_user.uuid))
+            actor_label)
         metricsLogger.info(log_msg)
         return cors_200(response_body=response)
 
@@ -304,7 +373,8 @@ def storage_uuid_get(uuid: str) -> Storage:  # noqa: E501
         # Preserve the existing global read behavior only for the explicitly
         # named service-token classes. An authenticated human whose sub is not
         # known locally must not be promoted to a facility operator.
-        if not api_user.id and id_source in _STORAGE_READER_TOKEN_SOURCES:
+        reader_token_sources = (IdSourceEnum.READONLY.value, IdSourceEnum.SERVICES.value)
+        if not api_user.id and id_source in reader_token_sources:
             fac_op_ids = [r.people_id for r in
                           FabricRoles.query.filter_by(name=os.getenv('COU_NAME_FACILITY_OPERATORS'))]
             if fac_op_ids:
@@ -328,26 +398,8 @@ def storage_uuid_get(uuid: str) -> Storage:  # noqa: E501
                 api_user.is_facility_operator() or api_user in fab_project.project_creators or api_user in fab_project.project_members or api_user in fab_project.project_owners):
             return cors_403(
                 details="User: '{0}' does not have access to this storage allocation".format(api_user.display_name))
-        # set ProjectsOne object
-        storage_one = StorageOne()
-        # set required attributes for any uuid
-        storage_one.active = fab_storage.active
-        storage_one.created_on = str(fab_storage.created)
-        storage_one.expires_on = str(fab_storage.expires_on)
-        storage_one.project_name = fab_project.name
-        storage_one.project_uuid = str(fab_project.uuid)
-        storage_one.requested_by_uuid = str(
-            FabricPeople.query.filter_by(id=fab_storage.requested_by_id).one_or_none().uuid)
-        storage_one.site_list = [s.site for s in fab_storage.sites]
-        storage_one.uuid = str(fab_storage.uuid)
-        storage_one.volume_name = fab_storage.volume_name
-        storage_one.volume_size_gb = fab_storage.volume_size_gb
-        # set project_details response
-        response = Storage()
-        response.results = [storage_one]
-        response.size = len(response.results)
-        response.status = 200
-        response.type = 'storage.details'
+        # set storage.details response (the body builder storage_post shares, 17e-1)
+        response = _storage_one_from_row(fab_storage=fab_storage, fab_project=fab_project)
         return cors_200(response_body=response)
     except Exception as exc:
         details = 'Oops! something went wrong with storage_uuid_get(): {0}'.format(exc)
@@ -375,14 +427,16 @@ def storage_uuid_patch(uuid: str, body: StoragePatch = None) -> Status200OkNoCon
         # to promote ANY caller without a local api_user to the first active
         # facility-operator, which let a readonly/services token -- or any
         # authenticated user whose sub is not in the local people table --
-        # create, modify and delete persistent volumes. The ansible token now
-        # resolves to a real person upstream via first_valid_facility_operator().
-        # Read compatibility is handled explicitly in the read handlers.
-        # check api_user active flag and verify project-leads role
-        if not api_user.active or not api_user.is_facility_operator():
+        # create, modify and delete persistent volumes. W1b removed the last
+        # substitution with it: storage_operator authorizes as itself, and is
+        # the only token class granted the storage write path.
+        is_storage_operator = id_source == IdSourceEnum.STORAGE_OPERATOR.value
+        # check api_user active flag and verify facility-operator role
+        if not is_storage_operator and (not api_user.active or not api_user.is_facility_operator()):
             return cors_403(
                 details="User: '{0}' is not registered as an active FABRIC user or not in group '{1}'".format(
                     api_user.display_name, os.getenv('COU_NAME_FACILITY_OPERATORS')))
+        _, actor_label = _actor_uuid_and_label(api_user, id_source)
         # get storage allocation by uuid
         fab_storage = FabricStorage.query.filter_by(uuid=uuid).one_or_none()
         if not fab_storage:
@@ -398,10 +452,10 @@ def storage_uuid_patch(uuid: str, body: StoragePatch = None) -> Status200OkNoCon
                 consoleLogger.info('UPDATE: FabricStorage: uuid={0}, active={1}'.format(
                     fab_storage.uuid, fab_storage.active))
                 # metrics log - Storage active modified:
-                log_msg = 'Storage event stg:{0} modify \'active={1}\' by usr:{2}'.format(
+                log_msg = 'Storage event stg:{0} modify \'active={1}\' by {2}'.format(
                     str(fab_storage.uuid),
                     str(fab_storage.active),
-                    str(api_user.uuid))
+                    actor_label)
                 metricsLogger.info(log_msg)
         except Exception as exc:
             consoleLogger.info("NOP: storage_uuid_patch(): 'active' - {0}".format(exc))
@@ -420,10 +474,10 @@ def storage_uuid_patch(uuid: str, body: StoragePatch = None) -> Status200OkNoCon
                 consoleLogger.info('UPDATE: FabricStorage: uuid={0}, expires_on={1}'.format(
                     fab_storage.uuid, str(fab_storage.expires_on)))
                 # metrics log - Storage expires_on modified:
-                log_msg = 'Storage event stg:{0} modify \'expires_on={1}\' by usr:{2}'.format(
+                log_msg = 'Storage event stg:{0} modify \'expires_on={1}\' by {2}'.format(
                     str(fab_storage.uuid),
                     str(fab_storage.expires_on),
-                    str(api_user.uuid))
+                    actor_label)
                 metricsLogger.info(log_msg)
             else:
                 consoleLogger.info("NOP: storage_uuid_patch(): 'expires_on'")
@@ -438,10 +492,10 @@ def storage_uuid_patch(uuid: str, body: StoragePatch = None) -> Status200OkNoCon
             consoleLogger.info('UPDATE: FabricStorage: uuid={0}, site_list={1}'.format(
                 fab_storage.uuid, str(fab_storage.expires_on)))
             # metrics log - Storage site_list modified:
-            log_msg = 'Storage event stg:{0} modify \'site_list={1}\' by usr:{2}'.format(
+            log_msg = 'Storage event stg:{0} modify \'site_list={1}\' by {2}'.format(
                 str(fab_storage.uuid),
                 str([s.site for s in fab_storage.sites]),
-                str(api_user.uuid))
+                actor_label)
             metricsLogger.info(log_msg)
         except Exception as exc:
             consoleLogger.info("NOP: storage_uuid_patch(): 'site_list' - {0}".format(exc))
@@ -449,14 +503,22 @@ def storage_uuid_patch(uuid: str, body: StoragePatch = None) -> Status200OkNoCon
         try:
             if len(body.volume_name) != 0:
                 fab_storage.volume_name = body.volume_name
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except IntegrityError as exc:
+                    # duplicate (project_id, volume_name) was a silent NOP; step 13a makes it a 409
+                    db.session.rollback()
+                    details = "Storage volume_name is not unique (Duplicate): uuid='{0}', volume_name='{1}' ({2})".format(
+                        uuid, body.volume_name, type(exc).__name__)
+                    consoleLogger.error(details)
+                    return cors_409(details=details)
             consoleLogger.info('UPDATE: FabricStorage: uuid={0}, volume_name={1}'.format(
                 fab_storage.uuid, fab_storage.volume_name))
             # metrics log - Storage volume_name modified:
-            log_msg = 'Storage event stg:{0} modify \'volume_name={1}\' by usr:{2}'.format(
+            log_msg = 'Storage event stg:{0} modify \'volume_name={1}\' by {2}'.format(
                 str(fab_storage.uuid),
                 fab_storage.volume_name,
-                str(api_user.uuid))
+                actor_label)
             metricsLogger.info(log_msg)
         except Exception as exc:
             consoleLogger.info("NOP: storage_uuid_patch(): 'volume_name' - {0}".format(exc))
@@ -468,10 +530,10 @@ def storage_uuid_patch(uuid: str, body: StoragePatch = None) -> Status200OkNoCon
             consoleLogger.info('UPDATE: FabricStorage: uuid={0}, volume_size_gb={1}'.format(
                 fab_storage.uuid, fab_storage.volume_size_gb))
             # metrics log - Storage volume_name modified:
-            log_msg = 'Storage event stg:{0} modify \'volume_size_gb={1}\' by usr:{2}'.format(
+            log_msg = 'Storage event stg:{0} modify \'volume_size_gb={1}\' by {2}'.format(
                 str(fab_storage.uuid),
                 fab_storage.volume_size_gb,
-                str(api_user.uuid))
+                actor_label)
             metricsLogger.info(log_msg)
         except Exception as exc:
             consoleLogger.info("NOP: storage_uuid_patch(): 'volume_size_gb' - {0}".format(exc))

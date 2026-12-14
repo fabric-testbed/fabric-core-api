@@ -1,22 +1,19 @@
 import math
 import os
-from datetime import datetime, timezone
 
 from swagger_server.api_logger import consoleLogger
-from swagger_server.database.db import db
 from swagger_server.database.models.projects import FabricProjects
 from swagger_server.database.models.quotas import EnumResourceTypes, EnumResourceUnits, FabricQuotas
 from swagger_server.models.quotas import Quotas  # noqa: E501
 from swagger_server.models.quotas_details import QuotasDetails
 from swagger_server.models.quotas_one import QuotasOne, QuotasOneResourceType
 from swagger_server.models.quotas_post import QuotasPost  # noqa: E501
-from swagger_server.models.status200_ok_no_content import Status200OkNoContent, \
-    Status200OkNoContentResults  # noqa: E501
 from swagger_server.models.status200_ok_paginated import Status200OkPaginatedLinks
-from swagger_server.response_code.cors_response import cors_200, cors_400, cors_401, cors_404, cors_500
+from swagger_server.response_code.cors_response import cors_200, cors_400, cors_401, cors_403, cors_404, cors_500
 from swagger_server.response_code.decorators import login_or_token_required
 from swagger_server.response_code.people_utils import get_person_by_login_claims
-from swagger_server.response_code.quotas_utils import create_fabric_quota_from_api
+from swagger_server.response_code.quotas_operations import OPERATION_TYPE_CREATE, OPERATION_TYPE_DELETE, \
+    OPERATION_TYPE_UPDATE, replay_quota_operation_if_present, run_quota_operation
 from swagger_server.response_code.vouch_utils import IdSourceEnum
 
 # Constants
@@ -61,14 +58,15 @@ def quotas_get(project_uuid: str = None, offset: int = None, limit: int = None) 
                 if fab_project:
                     results_page = FabricQuotas.query.filter(
                         FabricQuotas.project_uuid == fab_project.uuid
-                    ).order_by(FabricQuotas.resource_type).paginate(page=_page, per_page=limit, error_out=False)
+                    ).order_by(FabricQuotas.resource_type, FabricQuotas.id).paginate(
+                        page=_page, per_page=limit, error_out=False)
                 else:
                     return cors_404(details="No match for Project with uuid = '{0}'".format(project_uuid))
             else:
                 results_page = FabricQuotas.query.filter(
                     FabricQuotas.project_uuid is not None
                 ).order_by(
-                    FabricQuotas.resource_type
+                    FabricQuotas.resource_type, FabricQuotas.id
                 ).paginate(page=_page, per_page=limit, error_out=False)
             # set quotas response
             response = Quotas()
@@ -76,7 +74,7 @@ def quotas_get(project_uuid: str = None, offset: int = None, limit: int = None) 
             for item in results_page.items:
                 quota = QuotasOne()
                 quota_resource_type = QuotasOneResourceType()
-                quota.created_at = str(item.created_at)
+                quota.created_at = item.created_at.isoformat()
                 quota.project_uuid = item.project_uuid
                 quota.quota_limit = item.quota_limit
                 quota.quota_used = item.quota_used
@@ -84,7 +82,7 @@ def quotas_get(project_uuid: str = None, offset: int = None, limit: int = None) 
                 quota_resource_type.value = item.resource_type.value
                 quota.resource_type = quota_resource_type
                 quota.resource_unit = item.resource_unit.value
-                quota.updated_at = str(item.updated_at)
+                quota.updated_at = item.updated_at.isoformat()
                 quota.uuid = item.uuid
                 # add quota to quotas response
                 response.results.append(quota)
@@ -117,6 +115,7 @@ def quotas_get(project_uuid: str = None, offset: int = None, limit: int = None) 
         )
 
 
+@login_or_token_required
 def quotas_post(body: QuotasPost = None):  # noqa: E501
     """Create new Resource Quota
 
@@ -132,7 +131,7 @@ def quotas_post(body: QuotasPost = None):  # noqa: E501
         "resource_unit": "string"
     }
 
-    :rtype: Quotas
+    :rtype: QuotasDetails
     """
     # get api_user
     api_user, id_source = get_person_by_login_claims()
@@ -163,20 +162,24 @@ def quotas_post(body: QuotasPost = None):  # noqa: E501
                 details = "Quotas POST: provide a valid resource_unit"
                 consoleLogger.error(details)
                 return cors_400(details=details)
-            # create Quota
-            fab_quota = create_fabric_quota_from_api(body=body)
-            db.session.commit()
-            return quotas_uuid_get(uuid=str(fab_quota.uuid))
+            # create Quota through the operations control plane (step 11c)
+            return run_quota_operation(
+                operation_type=OPERATION_TYPE_CREATE,
+                resource_uuid=None,
+                requested_by_uuid=str(api_user.uuid) if api_user and api_user.uuid else None,
+                payload=body.to_dict(),
+            )
         except Exception as exc:
             details = 'Oops! something went wrong with quotas_post(): {0}'.format(exc)
             consoleLogger.error(details)
             return cors_500(details=details)
     else:
-        return cors_401(
+        return cors_403(
             details="Permission Denied: must be fabric service user or fabric facility operator",
         )
 
 
+@login_or_token_required
 def quotas_uuid_delete(uuid: str):  # noqa: E501
     """Delete single Resource Quota by UUID
 
@@ -194,31 +197,31 @@ def quotas_uuid_delete(uuid: str):  # noqa: E501
             # get Quota by uuid
             fab_quota = FabricQuotas.query.filter_by(uuid=uuid).one_or_none()
             if not fab_quota:
+                replay = replay_quota_operation_if_present(
+                    operation_type=OPERATION_TYPE_DELETE,
+                    resource_uuid=uuid,
+                )
+                if replay is not None:
+                    return replay
                 return cors_404(details="No match for Quota with uuid = '{0}'".format(uuid))
-            # delete Announcement
-            details = "Quota: '{0}' has been successfully deleted".format(str(fab_quota.uuid))
-            db.session.delete(fab_quota)
-            db.session.commit()
-            consoleLogger.info(details)
-            # create response
-            patch_info = Status200OkNoContentResults()
-            patch_info.details = details
-            response = Status200OkNoContent()
-            response.results = [patch_info]
-            response.size = len(response.results)
-            response.status = 200
-            response.type = 'no_content'
-            return cors_200(response_body=response)
+            # delete Quota through the operations control plane (step 11c)
+            return run_quota_operation(
+                operation_type=OPERATION_TYPE_DELETE,
+                resource_uuid=str(fab_quota.uuid),
+                requested_by_uuid=str(api_user.uuid) if api_user and api_user.uuid else None,
+                payload={},
+            )
         except Exception as exc:
             details = 'Oops! something went wrong with quotas_uuid_delete(): {0}'.format(exc)
             consoleLogger.error(details)
             return cors_500(details=details)
     else:
-        return cors_401(
+        return cors_403(
             details="Permission Denied: must be fabric service user or fabric facility operator",
         )
 
 
+@login_or_token_required
 def quotas_uuid_get(uuid: str):  # noqa: E501
     """Get single Resource Quota by UUID
 
@@ -250,7 +253,7 @@ def quotas_uuid_get(uuid: str):  # noqa: E501
             # set QuotasOne object
             quota_one = QuotasOne()
             quota_one_resource_type = QuotasOneResourceType()
-            quota_one.created_at = str(fab_quota.created_at)
+            quota_one.created_at = fab_quota.created_at.isoformat()
             quota_one.project_uuid = fab_quota.project_uuid
             quota_one.quota_limit = fab_quota.quota_limit
             quota_one.quota_used = fab_quota.quota_used
@@ -258,7 +261,7 @@ def quotas_uuid_get(uuid: str):  # noqa: E501
             quota_one_resource_type.value = fab_quota.resource_type.value
             quota_one.resource_type = quota_one_resource_type
             quota_one.resource_unit = fab_quota.resource_unit.value
-            quota_one.updated_at = str(fab_quota.updated_at)
+            quota_one.updated_at = fab_quota.updated_at.isoformat()
             quota_one.uuid = fab_quota.uuid
             # set quota_details response
             response = QuotasDetails()
@@ -272,11 +275,12 @@ def quotas_uuid_get(uuid: str):  # noqa: E501
             consoleLogger.error(details)
             return cors_500(details=details)
     else:
-        return cors_401(
+        return cors_403(
             details="Permission Denied: must be fabric service user or fabric facility operator",
         )
 
 
+@login_or_token_required
 def quotas_uuid_put(uuid, body=None):  # noqa: E501
     """Update single Resource Quota by UUID
 
@@ -304,89 +308,18 @@ def quotas_uuid_put(uuid, body=None):  # noqa: E501
             fab_quota = FabricQuotas.query.filter_by(uuid=uuid).one_or_none()
             if not fab_quota:
                 return cors_404(details="No match for Quota with uuid = '{0}'".format(uuid))
-            fab_quota_modified = False
-            # check for project_uuid
-            try:
-                if len(body.project_uuid) != 0:
-                    fab_project = FabricProjects.query.filter_by(uuid=body.project_uuid).one_or_none()
-                    if not fab_project:
-                        return cors_404(details="No match for Project with uuid = '{0}'".format(body.project_uuid))
-                    fab_quota.project_uuid = body.project_uuid
-                    fab_quota_modified = True
-                    consoleLogger.info('UPDATE: FabricQuotas: uuid={0}, project_uuid={1}'.format(
-                        fab_quota.uuid, fab_quota.project_uuid))
-            except Exception as exc:
-                consoleLogger.info("NOP: quotas_uuid_put(): 'project_uuid' - {0}".format(exc))
-            # check for quota_limit
-            try:
-                if isinstance(body.quota_limit, float):
-                    fab_quota.quota_limit = body.quota_limit
-                    fab_quota_modified = True
-                    consoleLogger.info('UPDATE: FabricQuotas: uuid={0}, quota_limit={1}'.format(
-                        fab_quota.uuid, fab_quota.quota_limit))
-            except Exception as exc:
-                consoleLogger.info("NOP: quotas_uuid_put(): 'quota_limit' - {0}".format(exc))
-            # check for quota_used
-            try:
-                if isinstance(body.quota_used, float):
-                    fab_quota.quota_used = body.quota_used
-                    fab_quota_modified = True
-                    consoleLogger.info('UPDATE: FabricQuotas: uuid={0}, quota_used={1}'.format(
-                        fab_quota.uuid, fab_quota.quota_used))
-            except Exception as exc:
-                consoleLogger.info("NOP: quotas_uuid_put(): 'quota_used' - {0}".format(exc))
-            # check for resource_type
-            try:
-                if len(body.resource_type) != 0:
-                    if str(body.resource_type).casefold() not in [x.name for x in EnumResourceTypes]:
-                        details = \
-                            "Quotas PUT: '{0}' is not a valid resource_type".format(body.resource_type)
-                        consoleLogger.error(details)
-                        return cors_400(details=details)
-                    fab_quota.resource_type = str(body.resource_type).casefold()
-                    fab_quota_modified = True
-                    consoleLogger.info('UPDATE: FabricQuotas: uuid={0}, resource_type={1}'.format(
-                        fab_quota.uuid, fab_quota.resource_type))
-            except Exception as exc:
-                consoleLogger.info("NOP: quotas_uuid_put(): 'resource_type' - {0}".format(exc))
-            # check for resource_unit
-            try:
-                if len(body.resource_unit) != 0:
-                    if str(body.resource_unit).casefold() not in [x.name for x in EnumResourceUnits]:
-                        details = \
-                            "Quotas PUT: '{0}' is not a valid resource_unit".format(body.resource_unit)
-                        consoleLogger.error(details)
-                        return cors_400(details=details)
-                    fab_quota.resource_unit = str(body.resource_unit).casefold()
-                    fab_quota_modified = True
-                    consoleLogger.info('UPDATE: FabricQuotas: uuid={0}, resource_unit={1}'.format(
-                        fab_quota.uuid, fab_quota.resource_unit))
-            except Exception as exc:
-                consoleLogger.info("NOP: quotas_uuid_put(): 'resource_unit' - {0}".format(exc))
-            # save modified quota
-            try:
-                if fab_quota_modified:
-                    fab_quota.updated_at = datetime.now(timezone.utc)
-                    db.session.commit()
-            except Exception as exc:
-                db.session.rollback()
-                details = 'Oops! something went wrong with quotas_uuid_put(): {0}'.format(exc)
-                consoleLogger.error(details)
-                return cors_500(details=details)
-            # create response
-            patch_info = Status200OkNoContentResults()
-            patch_info.details = "Quotas: '{0}' has been successfully updated".format(str(fab_quota.uuid))
-            response = Status200OkNoContent()
-            response.results = [patch_info]
-            response.size = len(response.results)
-            response.status = 200
-            response.type = 'no_content'
-            return cors_200(response_body=response)
+            # update Quota through the operations control plane (step 11c)
+            return run_quota_operation(
+                operation_type=OPERATION_TYPE_UPDATE,
+                resource_uuid=str(fab_quota.uuid),
+                requested_by_uuid=str(api_user.uuid) if api_user and api_user.uuid else None,
+                payload=body.to_dict() if body is not None else {},
+            )
         except Exception as exc:
             details = 'Oops! something went wrong with quotas_uuid_put(): {0}'.format(exc)
             consoleLogger.error(details)
             return cors_500(details=details)
     else:
-        return cors_401(
+        return cors_403(
             details="Permission Denied: must be fabric service user or fabric facility operator",
         )

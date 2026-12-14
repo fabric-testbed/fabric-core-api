@@ -11,7 +11,11 @@ def journey_tracker_people_by_start_date(start_date: datetime = None, end_date: 
     results = FabricPeople.query.filter(
         FabricPeople.updated >= start_date,
         FabricPeople.updated <= end_date,
-    ).order_by(FabricPeople.updated.desc()).all()
+    ).order_by(
+        # 17c-1: id breaks `updated` ties -- 55 tie groups / 116 of 3,350 people
+        # on uis (2026-09-23) -- so the array order is total, not heap order.
+        FabricPeople.updated.desc(), FabricPeople.id.desc()
+    ).all()
     for res in results:
         try:
             p = JourneyTrackerPeopleOne()
@@ -22,7 +26,7 @@ def journey_tracker_people_by_start_date(start_date: datetime = None, end_date: 
             p.email_address = res.preferred_email
             p.fabric_last_seen = str(res.updated)
             p.fabric_registered_on = str(res.registered_on)
-            roles = FabricRoles.query.filter_by(people_id=res.id).order_by('name').all()
+            roles = FabricRoles.query.filter_by(people_id=res.id).order_by(FabricRoles.name, FabricRoles.id).all()
             p.fabric_roles = [r.name for r in roles]
             p.fabric_uuid = res.uuid
             p.name = res.display_name

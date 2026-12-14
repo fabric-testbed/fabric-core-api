@@ -18,7 +18,6 @@ from swagger_server.models.status200_ok_no_content import Status200OkNoContent, 
     Status200OkNoContentResults  # noqa: E501
 from swagger_server.response_code import PEOPLE_PREFERENCES, PEOPLE_PROFILE_OTHER_IDENTITY_TYPES, \
     PEOPLE_PROFILE_PERSONALPAGE_TYPES, PEOPLE_PROFILE_PREFERENCES
-from swagger_server.response_code.comanage_utils import update_org_affiliation
 from swagger_server.response_code.cors_response import cors_200, cors_400, cors_403, cors_404, cors_500
 from swagger_server.response_code.decorators import login_or_token_required, login_required
 from swagger_server.response_code.people_utils import get_people_roles_as_other, get_people_roles_as_self, \
@@ -55,8 +54,19 @@ def people_get(search: str = None, exact_match: bool = False, offset: int = None
     try:
         # get api_user
         api_user, id_source = get_person_by_login_claims()
-        # check api_user active flag
-        if not api_user.active:
+        # W1b: a storage_operator token has no person behind it, so it cannot
+        # pass the active-user check. It is granted exactly one capability here
+        # -- resolving a known email or uuid to a person uuid, the only field
+        # roles/update_volume_listing reads -- so an open-ended search that
+        # would enumerate the directory is refused. The response projection is
+        # unchanged: with no local person, the token falls through to the
+        # ordinary non-privileged tier (email only when show_email is set).
+        if id_source == IdSourceEnum.STORAGE_OPERATOR.value:
+            if not search or not exact_match:
+                return cors_403(
+                    details="Permission Denied: a storage operator token may only look up "
+                            "people with 'search' and 'exact_match=true'")
+        elif not api_user.active:
             return cors_403(
                 details="User: '{0}' is not registered as an active FABRIC user".format(api_user.display_name))
         # set page to retrieve
@@ -72,7 +82,7 @@ def people_get(search: str = None, exact_match: bool = False, offset: int = None
                      (func.lower(FabricPeople.oidc_claim_given_name) == search_term) |
                      (func.lower(FabricPeople.preferred_email) == search_term) |
                      (func.lower(FabricPeople.uuid) == search_term))
-                ).order_by(FabricPeople.display_name).paginate(page=_page, per_page=limit, error_out=False)
+                ).order_by(FabricPeople.display_name, FabricPeople.id).paginate(page=_page, per_page=limit, error_out=False)
             else:
                 results_page = FabricPeople.query.filter(
                     (FabricPeople.active.is_(True)) &
@@ -81,11 +91,11 @@ def people_get(search: str = None, exact_match: bool = False, offset: int = None
                      (FabricPeople.oidc_claim_given_name.ilike("%" + search + "%")) |
                      (FabricPeople.preferred_email.ilike("%" + search + "%")) |
                      (FabricPeople.uuid == search))
-                ).order_by(FabricPeople.display_name).paginate(page=_page, per_page=limit, error_out=False)
+                ).order_by(FabricPeople.display_name, FabricPeople.id).paginate(page=_page, per_page=limit, error_out=False)
         else:
             results_page = FabricPeople.query.filter(
                 FabricPeople.active.is_(True)
-            ).order_by(FabricPeople.display_name).paginate(
+            ).order_by(FabricPeople.display_name, FabricPeople.id).paginate(
                 page=_page, per_page=limit, error_out=False)
         # set people response
         response = People()
@@ -312,9 +322,9 @@ def people_uuid_get(uuid, as_self=None) -> PeopleDetails:  # noqa: E501
         fab_person = FabricPeople.query.filter_by(uuid=uuid).one_or_none()
         if not fab_person:
             return cors_404(details="No match for Person with uuid = '{0}'".format(uuid))
-        # check for organizational affiliation (may not be set)
-        if not fab_person.org_affiliation:
-            update_org_affiliation(fab_person_id=fab_person.id, co_person_id=fab_person.co_person_id)
+        # pure read (step 13c): the org-affiliation FK backfill folded into the
+        # worker person_refresh job - the legacy per-GET COmanage call re-fired
+        # forever when the affiliation was unresolvable
         # set PeopleOne object
         people_one = PeopleOne()
         # set required attributes for any uuid
@@ -338,7 +348,7 @@ def people_uuid_get(uuid, as_self=None) -> PeopleDetails:  # noqa: E501
             people_one.cilogon_id = fab_person.oidc_claim_sub
             people_one.cilogon_name = fab_person.oidc_claim_name
             people_one.email = fab_person.preferred_email
-            people_one.email_addresses = list(set([e.email for e in fab_person.email_addresses]))
+            people_one.email_addresses = list(dict.fromkeys(e.email for e in fab_person.email_addresses))
             people_one.eppn = fab_person.eppn
             people_one.fabric_id = fab_person.fabric_id
             people_one.gecos = fab_person.gecos
@@ -814,18 +824,3 @@ def people_uuid_profile_patch(uuid: str, body: ProfilePeople = None):  # noqa: E
         details = 'Oops! something went wrong with people_uuid_profile_patch(): {0}'.format(exc)
         consoleLogger.error(details)
         return cors_500(details=details)
-
-
-def people_uuid_project_lead_approved_patch(uuid, body=None):  # noqa: E501
-    """Update Project Lead Approved status as Project Admin
-
-    Update Project Lead Approved status as Project Admin # noqa: E501
-
-    :param uuid: universally unique identifier
-    :type uuid: str
-    :param body: Update Project Lead Approved as Project Admin
-    :type body: dict | bytes
-
-    :rtype: Status200OkNoContent
-    """
-    return "do some magic!"

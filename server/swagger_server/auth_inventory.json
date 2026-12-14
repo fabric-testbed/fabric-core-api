@@ -1,0 +1,1377 @@
+{
+  "schema_version": 1,
+  "source": "server/swagger_server/swagger/swagger.yaml",
+  "operation_count": 99,
+  "operations": {
+    "admin_email_outbox_get": {
+      "path": "/admin/email/outbox",
+      "method": "get",
+      "controller": "controllers.admin_email_controller.admin_email_outbox_get",
+      "handler": "response_code.admin_email_controller.admin_email_outbox_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_email_outbox_uuid_get": {
+      "path": "/admin/email/outbox/{uuid}",
+      "method": "get",
+      "controller": "controllers.admin_email_controller.admin_email_outbox_uuid_get",
+      "handler": "response_code.admin_email_controller.admin_email_outbox_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_email_outbox_uuid_resume_post": {
+      "path": "/admin/email/outbox/{uuid}/resume",
+      "method": "post",
+      "controller": "controllers.admin_email_controller.admin_email_outbox_uuid_resume_post",
+      "handler": "response_code.admin_email_controller.admin_email_outbox_uuid_resume_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_email_outbox_uuid_retry_post": {
+      "path": "/admin/email/outbox/{uuid}/retry",
+      "method": "post",
+      "controller": "controllers.admin_email_controller.admin_email_outbox_uuid_retry_post",
+      "handler": "response_code.admin_email_controller.admin_email_outbox_uuid_retry_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_email_outbox_uuid_suppress_post": {
+      "path": "/admin/email/outbox/{uuid}/suppress",
+      "method": "post",
+      "controller": "controllers.admin_email_controller.admin_email_outbox_uuid_suppress_post",
+      "handler": "response_code.admin_email_controller.admin_email_outbox_uuid_suppress_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_email_templates_get": {
+      "path": "/admin/email/templates",
+      "method": "get",
+      "controller": "controllers.admin_email_controller.admin_email_templates_get",
+      "handler": "response_code.admin_email_controller.admin_email_templates_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_email_templates_key_get": {
+      "path": "/admin/email/templates/{key}",
+      "method": "get",
+      "controller": "controllers.admin_email_controller.admin_email_templates_key_get",
+      "handler": "response_code.admin_email_controller.admin_email_templates_key_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_email_templates_key_patch": {
+      "path": "/admin/email/templates/{key}",
+      "method": "patch",
+      "controller": "controllers.admin_email_controller.admin_email_templates_key_patch",
+      "handler": "response_code.admin_email_controller.admin_email_templates_key_patch",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_email_templates_key_preview_post": {
+      "path": "/admin/email/templates/{key}/preview",
+      "method": "post",
+      "controller": "controllers.admin_email_controller.admin_email_templates_key_preview_post",
+      "handler": "response_code.admin_email_controller.admin_email_templates_key_preview_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_jobs_get": {
+      "path": "/admin/jobs",
+      "method": "get",
+      "controller": "controllers.admin_jobs_controller.admin_jobs_get",
+      "handler": "response_code.admin_jobs_controller.admin_jobs_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_jobs_uuid_cancel_post": {
+      "path": "/admin/jobs/{uuid}/cancel",
+      "method": "post",
+      "controller": "controllers.admin_jobs_controller.admin_jobs_uuid_cancel_post",
+      "handler": "response_code.admin_jobs_controller.admin_jobs_uuid_cancel_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_jobs_uuid_get": {
+      "path": "/admin/jobs/{uuid}",
+      "method": "get",
+      "controller": "controllers.admin_jobs_controller.admin_jobs_uuid_get",
+      "handler": "response_code.admin_jobs_controller.admin_jobs_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_jobs_uuid_retry_post": {
+      "path": "/admin/jobs/{uuid}/retry",
+      "method": "post",
+      "controller": "controllers.admin_jobs_controller.admin_jobs_uuid_retry_post",
+      "handler": "response_code.admin_jobs_controller.admin_jobs_uuid_retry_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_operations_get": {
+      "path": "/admin/operations",
+      "method": "get",
+      "controller": "controllers.admin_operations_controller.admin_operations_get",
+      "handler": "response_code.admin_operations_controller.admin_operations_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_operations_uuid_cancel_post": {
+      "path": "/admin/operations/{uuid}/cancel",
+      "method": "post",
+      "controller": "controllers.admin_operations_controller.admin_operations_uuid_cancel_post",
+      "handler": "response_code.admin_operations_controller.admin_operations_uuid_cancel_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_operations_uuid_get": {
+      "path": "/admin/operations/{uuid}",
+      "method": "get",
+      "controller": "controllers.admin_operations_controller.admin_operations_uuid_get",
+      "handler": "response_code.admin_operations_controller.admin_operations_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_operations_uuid_retry_post": {
+      "path": "/admin/operations/{uuid}/retry",
+      "method": "post",
+      "controller": "controllers.admin_operations_controller.admin_operations_uuid_retry_post",
+      "handler": "response_code.admin_operations_controller.admin_operations_uuid_retry_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_service_tokens_get": {
+      "path": "/admin/service-tokens",
+      "method": "get",
+      "controller": "controllers.admin_service_tokens_controller.admin_service_tokens_get",
+      "handler": "response_code.admin_service_tokens_controller.admin_service_tokens_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "admin_service_tokens_post": {
+      "path": "/admin/service-tokens",
+      "method": "post",
+      "controller": "controllers.admin_service_tokens_controller.admin_service_tokens_post",
+      "handler": "response_code.admin_service_tokens_controller.admin_service_tokens_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "admin_service_tokens_uuid_get": {
+      "path": "/admin/service-tokens/{uuid}",
+      "method": "get",
+      "controller": "controllers.admin_service_tokens_controller.admin_service_tokens_uuid_get",
+      "handler": "response_code.admin_service_tokens_controller.admin_service_tokens_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "admin_service_tokens_uuid_revoke_post": {
+      "path": "/admin/service-tokens/{uuid}/revoke",
+      "method": "post",
+      "controller": "controllers.admin_service_tokens_controller.admin_service_tokens_uuid_revoke_post",
+      "handler": "response_code.admin_service_tokens_controller.admin_service_tokens_uuid_revoke_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "admin_service_tokens_uuid_rotate_post": {
+      "path": "/admin/service-tokens/{uuid}/rotate",
+      "method": "post",
+      "controller": "controllers.admin_service_tokens_controller.admin_service_tokens_uuid_rotate_post",
+      "handler": "response_code.admin_service_tokens_controller.admin_service_tokens_uuid_rotate_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "admin_task_runs_get": {
+      "path": "/admin/task-runs",
+      "method": "get",
+      "controller": "controllers.admin_tasks_controller.admin_task_runs_get",
+      "handler": "response_code.admin_tasks_controller.admin_task_runs_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_task_runs_uuid_get": {
+      "path": "/admin/task-runs/{uuid}",
+      "method": "get",
+      "controller": "controllers.admin_tasks_controller.admin_task_runs_uuid_get",
+      "handler": "response_code.admin_tasks_controller.admin_task_runs_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_tasks_get": {
+      "path": "/admin/tasks",
+      "method": "get",
+      "controller": "controllers.admin_tasks_controller.admin_tasks_get",
+      "handler": "response_code.admin_tasks_controller.admin_tasks_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_tasks_name_get": {
+      "path": "/admin/tasks/{name}",
+      "method": "get",
+      "controller": "controllers.admin_tasks_controller.admin_tasks_name_get",
+      "handler": "response_code.admin_tasks_controller.admin_tasks_name_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_tasks_name_patch": {
+      "path": "/admin/tasks/{name}",
+      "method": "patch",
+      "controller": "controllers.admin_tasks_controller.admin_tasks_name_patch",
+      "handler": "response_code.admin_tasks_controller.admin_tasks_name_patch",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_tasks_name_runs_post": {
+      "path": "/admin/tasks/{name}/runs",
+      "method": "post",
+      "controller": "controllers.admin_tasks_controller.admin_tasks_name_runs_post",
+      "handler": "response_code.admin_tasks_controller.admin_tasks_name_runs_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "admin_worker_health_get": {
+      "path": "/admin/worker/health",
+      "method": "get",
+      "controller": "controllers.admin_worker_controller.admin_worker_health_get",
+      "handler": "response_code.admin_worker_controller.admin_worker_health_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "announcements_get": {
+      "path": "/announcements",
+      "method": "get",
+      "controller": "controllers.announcements_controller.announcements_get",
+      "handler": "response_code.announcements_controller.announcements_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "announcements_post": {
+      "path": "/announcements",
+      "method": "post",
+      "controller": "controllers.announcements_controller.announcements_post",
+      "handler": "response_code.announcements_controller.announcements_post",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_portal_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "announcements_uuid_delete": {
+      "path": "/announcements/{uuid}",
+      "method": "delete",
+      "controller": "controllers.announcements_controller.announcements_uuid_delete",
+      "handler": "response_code.announcements_controller.announcements_uuid_delete",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_portal_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "announcements_uuid_get": {
+      "path": "/announcements/{uuid}",
+      "method": "get",
+      "controller": "controllers.announcements_controller.announcements_uuid_get",
+      "handler": "response_code.announcements_controller.announcements_uuid_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "announcements_uuid_patch": {
+      "path": "/announcements/{uuid}",
+      "method": "patch",
+      "controller": "controllers.announcements_controller.announcements_uuid_patch",
+      "handler": "response_code.announcements_controller.announcements_uuid_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_portal_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "bastionkeys_get": {
+      "path": "/bastionkeys",
+      "method": "get",
+      "controller": "controllers.sshkeys_controller.bastionkeys_get",
+      "handler": "response_code.sshkeys_controller.bastionkeys_get",
+      "decorators": [
+        "secret_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "check_cookie_get": {
+      "path": "/check-cookie",
+      "method": "get",
+      "controller": "controllers.check_cookie_controller.check_cookie_get",
+      "handler": "response_code.check_cookie_controller.check_cookie_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "core_api_metrics_events_get": {
+      "path": "/core-api-metrics/events",
+      "method": "get",
+      "controller": "controllers.core_api_metrics_controller.core_api_metrics_events_get",
+      "handler": "response_code.core_api_metrics_controller.core_api_metrics_events_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "core_api_metrics_events_people_membership_uuid_get": {
+      "path": "/core-api-metrics/events/people-membership/{uuid}",
+      "method": "get",
+      "controller": "controllers.core_api_metrics_controller.core_api_metrics_events_people_membership_uuid_get",
+      "handler": "response_code.core_api_metrics_controller.core_api_metrics_events_people_membership_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "core_api_metrics_events_projects_membership_uuid_get": {
+      "path": "/core-api-metrics/events/projects-membership/{uuid}",
+      "method": "get",
+      "controller": "controllers.core_api_metrics_controller.core_api_metrics_events_projects_membership_uuid_get",
+      "handler": "response_code.core_api_metrics_controller.core_api_metrics_events_projects_membership_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "core_api_metrics_overview_get": {
+      "path": "/core-api-metrics/overview",
+      "method": "get",
+      "controller": "controllers.core_api_metrics_controller.core_api_metrics_overview_get",
+      "handler": "response_code.core_api_metrics_controller.core_api_metrics_overview_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "core_api_metrics_people_details_uuid_get": {
+      "path": "/core-api-metrics/people-details/{uuid}",
+      "method": "get",
+      "controller": "controllers.core_api_metrics_controller.core_api_metrics_people_details_uuid_get",
+      "handler": "response_code.core_api_metrics_controller.core_api_metrics_people_details_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "core_api_metrics_people_get": {
+      "path": "/core-api-metrics/people",
+      "method": "get",
+      "controller": "controllers.core_api_metrics_controller.core_api_metrics_people_get",
+      "handler": "response_code.core_api_metrics_controller.core_api_metrics_people_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "core_api_metrics_projects_details_uuid_get": {
+      "path": "/core-api-metrics/projects-details/{uuid}",
+      "method": "get",
+      "controller": "controllers.core_api_metrics_controller.core_api_metrics_projects_details_uuid_get",
+      "handler": "response_code.core_api_metrics_controller.core_api_metrics_projects_details_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "core_api_metrics_projects_get": {
+      "path": "/core-api-metrics/projects",
+      "method": "get",
+      "controller": "controllers.core_api_metrics_controller.core_api_metrics_projects_get",
+      "handler": "response_code.core_api_metrics_controller.core_api_metrics_projects_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "journey_tracker_people_get": {
+      "path": "/journey-tracker/people",
+      "method": "get",
+      "controller": "controllers.journey_tracker_controller.journey_tracker_people_get",
+      "handler": "response_code.journey_tracker_controller.journey_tracker_people_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.READONLY",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "people_get": {
+      "path": "/people",
+      "method": "get",
+      "controller": "controllers.people_controller.people_get",
+      "handler": "response_code.people_controller.people_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.STORAGE_OPERATOR",
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "people_preferences_get": {
+      "path": "/people/preferences",
+      "method": "get",
+      "controller": "controllers.people_controller.people_preferences_get",
+      "handler": "response_code.people_controller.people_preferences_get",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "people_profile_otheridentity_types_get": {
+      "path": "/people/profile/otheridentity-types",
+      "method": "get",
+      "controller": "controllers.people_controller.people_profile_otheridentity_types_get",
+      "handler": "response_code.people_controller.people_profile_otheridentity_types_get",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "people_profile_personalpage_types_get": {
+      "path": "/people/profile/personalpage-types",
+      "method": "get",
+      "controller": "controllers.people_controller.people_profile_personalpage_types_get",
+      "handler": "response_code.people_controller.people_profile_personalpage_types_get",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "people_profile_preferences_get": {
+      "path": "/people/profile/preferences",
+      "method": "get",
+      "controller": "controllers.people_controller.people_profile_preferences_get",
+      "handler": "response_code.people_controller.people_profile_preferences_get",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "people_services_auth_get": {
+      "path": "/people/services-auth",
+      "method": "get",
+      "controller": "controllers.people_controller.people_services_auth_get",
+      "handler": "response_code.people_controller.people_services_auth_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES"
+      ],
+      "deprecated_stub": false
+    },
+    "people_uuid_get": {
+      "path": "/people/{uuid}",
+      "method": "get",
+      "controller": "controllers.people_controller.people_uuid_get",
+      "handler": "response_code.people_controller.people_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_facility_viewer"
+      ],
+      "deprecated_stub": false
+    },
+    "people_uuid_patch": {
+      "path": "/people/{uuid}",
+      "method": "patch",
+      "controller": "controllers.people_controller.people_uuid_patch",
+      "handler": "response_code.people_controller.people_uuid_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "people_uuid_profile_patch": {
+      "path": "/people/{uuid}/profile",
+      "method": "patch",
+      "controller": "controllers.people_controller.people_uuid_profile_patch",
+      "handler": "response_code.people_controller.people_uuid_profile_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "projects_communities_get": {
+      "path": "/projects/communities",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_communities_get",
+      "handler": "response_code.projects_controller.projects_communities_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "projects_funding_agencies_get": {
+      "path": "/projects/funding-agencies",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_funding_agencies_get",
+      "handler": "response_code.projects_controller.projects_funding_agencies_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "projects_funding_directorates_get": {
+      "path": "/projects/funding-directorates",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_funding_directorates_get",
+      "handler": "response_code.projects_controller.projects_funding_directorates_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "projects_get": {
+      "path": "/projects",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_get",
+      "handler": "response_code.projects_controller.projects_get",
+      "decorators": [],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_facility_viewer",
+        "is_project_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_post": {
+      "path": "/projects",
+      "method": "post",
+      "controller": "controllers.projects_controller.projects_post",
+      "handler": "response_code.projects_controller.projects_post",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_project_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_preferences_get": {
+      "path": "/projects/preferences",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_preferences_get",
+      "handler": "response_code.projects_controller.projects_preferences_get",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "projects_profile_preferences_get": {
+      "path": "/projects/profile/preferences",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_profile_preferences_get",
+      "handler": "response_code.projects_controller.projects_profile_preferences_get",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "projects_project_types_get": {
+      "path": "/projects/project-types",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_project_types_get",
+      "handler": "response_code.projects_controller.projects_project_types_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "projects_tags_get": {
+      "path": "/projects/tags",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_tags_get",
+      "handler": "response_code.projects_controller.projects_tags_get",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "projects_uuid_communities_patch": {
+      "path": "/projects/{uuid}/communities",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_communities_patch",
+      "handler": "response_code.projects_controller.projects_uuid_communities_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_delete": {
+      "path": "/projects/{uuid}",
+      "method": "delete",
+      "controller": "controllers.projects_controller.projects_uuid_delete",
+      "handler": "response_code.projects_controller.projects_uuid_delete",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_expires_on_patch": {
+      "path": "/projects/{uuid}/expires-on",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_expires_on_patch",
+      "handler": "response_code.projects_controller.projects_uuid_expires_on_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_project_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_get": {
+      "path": "/projects/{uuid}",
+      "method": "get",
+      "controller": "controllers.projects_controller.projects_uuid_get",
+      "handler": "response_code.projects_controller.projects_uuid_get",
+      "decorators": [],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_facility_viewer",
+        "is_project_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_patch": {
+      "path": "/projects/{uuid}",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_patch",
+      "handler": "response_code.projects_controller.projects_uuid_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_personnel_patch": {
+      "path": "/projects/{uuid}/personnel",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_personnel_patch",
+      "handler": "response_code.projects_controller.projects_uuid_personnel_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_profile_patch": {
+      "path": "/projects/{uuid}/profile",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_profile_patch",
+      "handler": "response_code.projects_controller.projects_uuid_profile_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_project_creators_patch": {
+      "path": "/projects/{uuid}/project-creators",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_project_creators_patch",
+      "handler": "response_code.projects_controller.projects_uuid_project_creators_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_project_funding_patch": {
+      "path": "/projects/{uuid}/project-funding",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_project_funding_patch",
+      "handler": "response_code.projects_controller.projects_uuid_project_funding_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_project_lead_patch": {
+      "path": "/projects/{uuid}/project-lead",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_project_lead_patch",
+      "handler": "response_code.projects_controller.projects_uuid_project_lead_patch",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_project_admin",
+        "is_project_owner"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_project_members_patch": {
+      "path": "/projects/{uuid}/project-members",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_project_members_patch",
+      "handler": "response_code.projects_controller.projects_uuid_project_members_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_project_owners_patch": {
+      "path": "/projects/{uuid}/project-owners",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_project_owners_patch",
+      "handler": "response_code.projects_controller.projects_uuid_project_owners_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_review_required_patch": {
+      "path": "/projects/{uuid}/review-required",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_review_required_patch",
+      "handler": "response_code.projects_controller.projects_uuid_review_required_patch",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_project_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_tags_patch": {
+      "path": "/projects/{uuid}/tags",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_tags_patch",
+      "handler": "response_code.projects_controller.projects_uuid_tags_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_project_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_token_holders_patch": {
+      "path": "/projects/{uuid}/token-holders",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_token_holders_patch",
+      "handler": "response_code.projects_controller.projects_uuid_token_holders_patch",
+      "decorators": [
+        "login_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_facility_operator",
+        "is_project_admin"
+      ],
+      "deprecated_stub": false
+    },
+    "projects_uuid_topics_patch": {
+      "path": "/projects/{uuid}/topics",
+      "method": "patch",
+      "controller": "controllers.projects_controller.projects_uuid_topics_patch",
+      "handler": "response_code.projects_controller.projects_uuid_topics_patch",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "project_is_editable_by_api_user"
+      ],
+      "deprecated_stub": false
+    },
+    "quotas_get": {
+      "path": "/quotas",
+      "method": "get",
+      "controller": "controllers.quotas_controller.quotas_get",
+      "handler": "response_code.quotas_controller.quotas_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "quotas_post": {
+      "path": "/quotas",
+      "method": "post",
+      "controller": "controllers.quotas_controller.quotas_post",
+      "handler": "response_code.quotas_controller.quotas_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "quotas_uuid_delete": {
+      "path": "/quotas/{uuid}",
+      "method": "delete",
+      "controller": "controllers.quotas_controller.quotas_uuid_delete",
+      "handler": "response_code.quotas_controller.quotas_uuid_delete",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "quotas_uuid_get": {
+      "path": "/quotas/{uuid}",
+      "method": "get",
+      "controller": "controllers.quotas_controller.quotas_uuid_get",
+      "handler": "response_code.quotas_controller.quotas_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "quotas_uuid_put": {
+      "path": "/quotas/{uuid}",
+      "method": "put",
+      "controller": "controllers.quotas_controller.quotas_uuid_put",
+      "handler": "response_code.quotas_controller.quotas_uuid_put",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "sshkeys_get": {
+      "path": "/sshkeys",
+      "method": "get",
+      "controller": "controllers.sshkeys_controller.sshkeys_get",
+      "handler": "response_code.sshkeys_controller.sshkeys_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "is_project_creator",
+        "is_project_member",
+        "is_project_owner"
+      ],
+      "deprecated_stub": false
+    },
+    "sshkeys_post": {
+      "path": "/sshkeys",
+      "method": "post",
+      "controller": "controllers.sshkeys_controller.sshkeys_post",
+      "handler": "response_code.sshkeys_controller.sshkeys_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "sshkeys_put": {
+      "path": "/sshkeys",
+      "method": "put",
+      "controller": "controllers.sshkeys_controller.sshkeys_put",
+      "handler": "response_code.sshkeys_controller.sshkeys_put",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "sshkeys_uuid_delete": {
+      "path": "/sshkeys/{uuid}",
+      "method": "delete",
+      "controller": "controllers.sshkeys_controller.sshkeys_uuid_delete",
+      "handler": "response_code.sshkeys_controller.sshkeys_uuid_delete",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "sshkeys_uuid_get": {
+      "path": "/sshkeys/{uuid}",
+      "method": "get",
+      "controller": "controllers.sshkeys_controller.sshkeys_uuid_get",
+      "handler": "response_code.sshkeys_controller.sshkeys_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "storage_get": {
+      "path": "/storage",
+      "method": "get",
+      "controller": "controllers.storage_controller.storage_get",
+      "handler": "response_code.storage_controller.storage_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.READONLY",
+        "IdSourceEnum.SERVICES",
+        "IdSourceEnum.STORAGE_OPERATOR",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "storage_post": {
+      "path": "/storage",
+      "method": "post",
+      "controller": "controllers.storage_controller.storage_post",
+      "handler": "response_code.storage_controller.storage_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.STORAGE_OPERATOR",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "storage_sites_get": {
+      "path": "/storage/sites",
+      "method": "get",
+      "controller": "controllers.storage_controller.storage_sites_get",
+      "handler": "response_code.storage_controller.storage_sites_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "storage_uuid_delete": {
+      "path": "/storage/{uuid}",
+      "method": "delete",
+      "controller": "controllers.storage_controller.storage_uuid_delete",
+      "handler": "response_code.storage_controller.storage_uuid_delete",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.STORAGE_OPERATOR",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "storage_uuid_get": {
+      "path": "/storage/{uuid}",
+      "method": "get",
+      "controller": "controllers.storage_controller.storage_uuid_get",
+      "handler": "response_code.storage_controller.storage_uuid_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.READONLY",
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "storage_uuid_patch": {
+      "path": "/storage/{uuid}",
+      "method": "patch",
+      "controller": "controllers.storage_controller.storage_uuid_patch",
+      "handler": "response_code.storage_controller.storage_uuid_patch",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.STORAGE_OPERATOR",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "testbed_info_get": {
+      "path": "/testbed-info",
+      "method": "get",
+      "controller": "controllers.testbed_info_controller.testbed_info_get",
+      "handler": "response_code.testbed_info_controller.testbed_info_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "testbed_info_post": {
+      "path": "/testbed-info",
+      "method": "post",
+      "controller": "controllers.testbed_info_controller.testbed_info_post",
+      "handler": "response_code.testbed_info_controller.testbed_info_post",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": true,
+      "inbody_signals": [
+        "IdSourceEnum.SERVICES",
+        "is_facility_operator"
+      ],
+      "deprecated_stub": false
+    },
+    "version_get": {
+      "path": "/version",
+      "method": "get",
+      "controller": "controllers.version_controller.version_get",
+      "handler": "response_code.version_controller.version_get",
+      "decorators": [],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    },
+    "whoami_get": {
+      "path": "/whoami",
+      "method": "get",
+      "controller": "controllers.whoami_controller.whoami_get",
+      "handler": "response_code.whoami_controller.whoami_get",
+      "decorators": [
+        "login_or_token_required"
+      ],
+      "inbody_role_check": false,
+      "inbody_signals": [],
+      "deprecated_stub": false
+    }
+  }
+}

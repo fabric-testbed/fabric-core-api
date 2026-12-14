@@ -2,10 +2,13 @@
 # Core API — Docker Compose stack
 # -----------------------------------------------------------------------------
 # Services:
-#   flask-server  — Connexion/Flask app served via uWSGI on port 6000
-#   database      — PostgreSQL 14 backing store on port 5432
-#   nginx         — Reverse proxy (TLS termination, CORS) on 80/443
-#   vouch-proxy   — OIDC auth proxy (CILogon) on port 9090
+#   flask-server   — Connexion/Flask app served via uWSGI on port 6000
+#   worker         — leader-elected background task worker (same image)
+#   fastapi-server — FastAPI app via uvicorn on port 6000, internal-only
+#                    (same image; zero routed traffic until 16c arms flip)
+#   database       — PostgreSQL backing store on port 5432
+#   nginx          — Reverse proxy (TLS termination, CORS) on 80/443
+#   vouch-proxy    — OIDC auth proxy (CILogon) on port 9090
 #
 # Prerequisites (host paths, all mounted into containers):
 #   ./.env                 — environment values consumed by Compose interpolation
@@ -34,7 +37,8 @@
 # 50m x 6 caps each container at 300 MB (a ~1.5 GB ceiling for the stack) and
 # still retains, at the measured production rates, ~33 days of nginx, ~16 days
 # of flask-server and ~8 days of vouch-proxy. `docker logs` reads across the
-# rotated files, so `--since` windows are unaffected.
+# rotated files, so `--since` windows are unaffected -- including the 15-minute
+# rate-limit alert (docs/rate-limiting.md), whose signal is this nginx log.
 #
 # Changing these values RECREATES the container on the next `up -d` (the log
 # config is fixed at container creation), and the recreate starts a fresh log.
@@ -52,6 +56,7 @@ services:
     build:
       context: ./
       dockerfile: Dockerfile
+    image: fabric-core-api:latest   # shared by the worker service (built once)
     container_name: api-flask-server
     logging: *container-logging
     depends_on:
@@ -67,10 +72,97 @@ services:
       - ./server/swagger_server/backup/data:/code/server/swagger_server/backup/data  # backup/restore + per-version migration manifests
     restart: unless-stopped
 
+  # Background task worker — runs periodic maintenance jobs (SSH-key-expiry
+  # notifications) in a dedicated process whose lifecycle is the container's.
+  # Replaces the retired, unauthenticated GET /start route. Reuses the
+  # flask-server image with a `run_worker` command (see docker-entrypoint.sh).
+  #
+  # HA via single-leader election: it is now SAFE to run more than one replica
+  # (e.g. `docker compose up -d --scale worker=2`) for faster failover. Only the
+  # replica holding the Postgres advisory leadership lock runs the scheduler;
+  # standbys wait and take over when the leader's DB connection drops. The lock
+  # is also a safety net so an accidentally-scaled deployment never double-fires
+  # the non-idempotent ssh_key_expiry_check. Default below stays at one replica.
+  worker:
+    image: fabric-core-api:latest
+    logging: *container-logging
+    build:
+      context: ./
+      dockerfile: Dockerfile
+    command: ["run_worker"]
+    depends_on:
+      - database
+    networks:
+      - core-api
+    volumes:
+      - ./logs/metrics:/code/logs/metrics                                            # auditable metrics log output
+      - ./migrations:/code/migrations                                                # Alembic migration history
+      - ./server/swagger_server/backup/data:/code/server/swagger_server/backup/data  # backup/restore + per-version migration manifests
+    restart: unless-stopped
+    # Liveness of the WORK, not of the process (W5a). The probe passes only
+    # when this container's worker has a fresh heartbeat row, its job_queue
+    # consumer thread is alive, and the cluster has a fresh leader whose
+    # scheduler is running (or is within its bounded startup grace). A standby
+    # is healthy while running no scheduler only when another replica leads.
+    #
+    # NOTE: this MARKS the container unhealthy, it does not restart it —
+    # `restart: unless-stopped` reacts to a container exiting, not to its
+    # health. Read it with `docker compose ps` or point an external watcher at
+    # it; monitoring depth/lag across replicas is GET /admin/worker/health.
+    healthcheck:
+      test: ["CMD", "/code/docker-entrypoint.sh", "probe"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 120s   # generous: the first beat lands after the app + DB are up
+
+  # FastAPI application server (step 16b) — serves server/fabric_api via
+  # uvicorn from the SAME image as flask-server (the entrypoint's run_fastapi
+  # arm; FASTAPI_WORKERS in .env sizes the worker pool). Deployable with ZERO
+  # routed traffic: nginx's $fastapi_route map ships with every arm commented
+  # out (16c enables per tier), and no port is published — the service is
+  # reachable only on the compose bridge network, from nginx's @fastapi
+  # location.
+  #
+  # The metrics volume is AUTHN-audit continuity: fabric_api's auth stack
+  # writes byte-identical audit lines into the same sink flask-server uses.
+  fastapi-server:
+    image: fabric-core-api:latest
+    logging: *container-logging
+    build:
+      context: ./
+      dockerfile: Dockerfile
+    command: ["run_fastapi"]
+    container_name: api-fastapi-server
+    depends_on:
+      - database
+    networks:
+      - core-api
+    volumes:
+      - ./logs/metrics:/code/logs/metrics   # auditable metrics log output (same sink as flask-server)
+    restart: unless-stopped
+    # Process-level liveness only: /version is DB-free, so this proves uvicorn
+    # is up and serving, not that the DB path works. Deliberately shallow while
+    # the service carries no routed traffic; 16c's runbook probes the real
+    # paths through nginx. python/urllib because the slim image has no curl.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6000/version', timeout=5)"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+
   # PostgreSQL — persistent storage for users, projects, sshkeys, etc.
   # Data is bind-mounted to ./pg_data so it survives container removal.
   database:
-    image: postgres:14
+    # PG14→PG17: bumped for the v2 modernization (Phase 0 / deployment step 5 in
+    # core-api-plan.md). NOTE: pointing :17 at an EXISTING postgres:14 ./pg_data
+    # volume will refuse to start — the on-disk catalog is version-specific. An
+    # existing deployment must dump-and-reload; a fresh deploy (empty ./pg_data)
+    # initializes a 17 cluster directly. Runbook + automation:
+    #   docs/pg14-to-pg17-upgrade.md
+    #   helper_scripts/pg_major_upgrade.sh
+    image: postgres:17
     container_name: api-database
     logging: *container-logging
     restart: unless-stopped
@@ -89,7 +181,14 @@ services:
   # Nginx — TLS termination, CORS preflight, auth_request → vouch-proxy.
   # SSL certs and the rendered config must exist on the host before `up`.
   nginx:
-    image: nginx:1
+    # Pinned to an exact release, not the floating `nginx:1`: a floating tag
+    # resolves only when a tier pulls, so all three tiers sat on 1.31.0 for six
+    # months and were in scope for CVE-2026-123007 / -123633 (HTTP/2; fixed in
+    # 1.31.9; the fleet moved to 1.31.10 on 2026-12-02). Bump this line
+    # deliberately, then on each tier: save
+    # `docker logs api-nginx` (a recreate wipes it), pull, and
+    # `docker compose up -d --no-deps nginx` -- a reload keeps the old binary.
+    image: nginx:1.31.10
     container_name: api-nginx
     logging: *container-logging
     networks:
@@ -120,3 +219,20 @@ networks:
   core-api:
     name: core-api
     driver: bridge
+    # PINNED, deliberately. Without an explicit subnet Docker allocates one
+    # from its default pool (172.17.0.0/12 in /16 chunks, then 192.168.x), so
+    # the network renumbers whenever it is recreated -- and the pool includes
+    # ranges a site may already route. If one of them is in use on your
+    # network, a Docker bridge that claims it silently blackholes that traffic
+    # from the host. Check your site's ranges before changing this value.
+    #
+    # A /24 is ample for 5 containers. Changing this value recreates the
+    # network on the next `docker compose up`, which recreates the containers
+    # -- schedule it, do not let it ride along with an unrelated deploy.
+    #
+    # NOTE: this pins OUR network only. It does not stop Docker allocating a
+    # bad range to some other network on the host; only a daemon-level
+    # default-address-pools does that.
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

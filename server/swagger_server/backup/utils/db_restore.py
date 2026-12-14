@@ -9,7 +9,12 @@ v1.9.0 --> v1.9.1 - database tables
  public | announcements             | table | postgres  <-- announcements-v<VERSION>.json
  public | core_api_events           | table | postgres  <-- core_api_events-v<VERSION>.json
  public | core_api_metrics          | table | postgres  <-- core_api_metrics-v<VERSION>.json
+ public | domain_events             | table | postgres  <-- domain_events-v<VERSION>.json
+ public | email_outbox              | table | postgres  <-- email_outbox-v<VERSION>.json
+ public | email_templates           | table | postgres  <-- email_templates-v<VERSION>.json
+ public | fabric_operations         | table | postgres  <-- fabric_operations-v<VERSION>.json
  public | groups                    | table | postgres  <-- groups-v<VERSION>.json
+ public | job_queue                 | table | postgres  <-- job_queue-v<VERSION>.json
  public | people                    | table | postgres  <-- people-v<VERSION>.json
  public | people_email_addresses    | table | postgres  <-- people_email_addresses-v<VERSION>.json
  public | people_organizations      | table | postgres  <-- people_organizations-v<VERSION>.json
@@ -31,18 +36,27 @@ v1.9.0 --> v1.9.1 - database tables
  public | projects_tags             | table | postgres  <-- projects_tags-v<VERSION>.json
  public | projects_topics           | table | postgres  <-- projects_topics-v<VERSION>.json
  public | quotas                    | table | postgres  <-- quotas-v<VERSION>.json
+ public | service_tokens            | table | postgres  <-- service_tokens-v<VERSION>.json
  public | sshkeys                   | table | postgres  <-- sshkeys-v<VERSION>.json
  public | storage                   | table | postgres  <-- storage-v<VERSION>.json
  public | storage_sites             | table | postgres  <-- storage_sites-v<VERSION>.json
+ public | task_definitions          | table | postgres  <-- task_definitions-v<VERSION>.json
+ public | task_runs                 | table | postgres  <-- task_runs-v<VERSION>.json
  public | task_timeout_tracker      | table | postgres  <-- task_timeout_tracker-v<VERSION>.json
  public | testbed_info              | table | postgres  <-- testbed_info-v<VERSION>.json
  public | token_holders             | table | postgres  <-- token_holders-v<VERSION>.json
  public | user_org_affiliations     | table | postgres  <-- user_org_affiliations-v<VERSION>.json
  public | user_subject_identifiers  | table | postgres  <-- user_subject_identifiers-v<VERSION>.json
-(34 rows)
+(42 rows)
 
 Changes from v1.9.0 --> v1.9.1
 - None
+
+Changes for v2.0.0 (step 8c-3)
+- added tables: job_queue, task_definitions, task_runs
+
+Changes for v2.0.0 (step 10a)
+- added tables: domain_events, email_templates, email_outbox
 """
 
 import json
@@ -52,13 +66,16 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import text, update
 from sqlalchemy.dialects.postgresql import insert
 
+from swagger_server import __API_VERSION__
 from swagger_server.__main__ import app, db
 from swagger_server.api_logger import consoleLogger
 from swagger_server.database.models.projects import FabricProjects
+from swagger_server.database.models.quotas import EnumResourceTypes, EnumResourceUnits
 from swagger_server.response_code.core_api_utils import normalize_date_to_utc
 
-# API version of data to restore from
-api_version = '1.9.0'
+# API version of data to restore from. Defaults to the current exporter version;
+# set RESTORE_API_VERSION when restoring an older backup set.
+api_version = os.getenv('RESTORE_API_VERSION', __API_VERSION__)
 
 # relative to the top level of the repository
 BACKUP_DATA_DIR = os.getcwd() + '/server/swagger_server/backup/data'
@@ -262,6 +279,123 @@ def restore_core_api_metrics_data():
             db.session.execute(stmt)
         db.session.commit()
         reset_serial_sequence(db_table='core_api_metrics', seq_value=max_id + 1)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+#  public | domain_events             | table | postgres  <-- domain_events-v<VERSION>.json
+def restore_domain_events_data():
+    """
+    DomainEvent(BaseMixin, db.Model)
+    - actor_uuid / dispatched_at / event_type / id / idempotency_key
+    - occurred_at / payload_json / subject_type / subject_uuid / uuid
+    (restore BEFORE email_outbox: the outbox FK references domain_events.id)
+    """
+    try:
+        with open(BACKUP_DATA_DIR + '/domain_events-v{0}.json'.format(api_version), 'r') as infile:
+            domain_events_dict = json.load(infile)
+        domain_events = domain_events_dict.get('domain_events')
+        max_id = 0
+        for e in domain_events:
+            t_id = int(e.get('id'))
+            if t_id > max_id:
+                max_id = t_id
+            stmt = insert(db.Table('domain_events')).values(
+                actor_uuid=e.get('actor_uuid'),
+                dispatched_at=normalize_date_to_utc(e.get('dispatched_at')) if e.get('dispatched_at') else None,
+                event_type=e.get('event_type'),
+                id=t_id,
+                idempotency_key=e.get('idempotency_key'),
+                occurred_at=normalize_date_to_utc(e.get('occurred_at')) if e.get('occurred_at') else None,
+                payload_json=e.get('payload_json'),
+                subject_type=e.get('subject_type'),
+                subject_uuid=e.get('subject_uuid'),
+                uuid=e.get('uuid')
+            ).on_conflict_do_nothing()
+            db.session.execute(stmt)
+        db.session.commit()
+        reset_serial_sequence(db_table='domain_events', seq_value=max_id + 1)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+#  public | email_templates           | table | postgres  <-- email_templates-v<VERSION>.json
+def restore_email_templates_data():
+    """
+    EmailTemplate(BaseMixin, TimestampMixin, TrackingMixin, db.Model)
+    - body_text / created / created_by_uuid / enabled / id / key
+    - metadata_json / modified / modified_by_uuid / subject / uuid / version
+    """
+    try:
+        with open(BACKUP_DATA_DIR + '/email_templates-v{0}.json'.format(api_version), 'r') as infile:
+            email_templates_dict = json.load(infile)
+        email_templates = email_templates_dict.get('email_templates')
+        max_id = 0
+        for t in email_templates:
+            t_id = int(t.get('id'))
+            if t_id > max_id:
+                max_id = t_id
+            stmt = insert(db.Table('email_templates')).values(
+                body_text=t.get('body_text'),
+                created=normalize_date_to_utc(t.get('created')) if t.get('created') else None,
+                created_by_uuid=t.get('created_by_uuid'),
+                enabled=t.get('enabled'),
+                id=t_id,
+                key=t.get('key'),
+                metadata_json=t.get('metadata_json'),
+                modified=normalize_date_to_utc(t.get('modified')) if t.get('modified') else None,
+                modified_by_uuid=t.get('modified_by_uuid'),
+                subject=t.get('subject'),
+                uuid=t.get('uuid'),
+                version=t.get('version')
+            ).on_conflict_do_nothing()
+            db.session.execute(stmt)
+        db.session.commit()
+        reset_serial_sequence(db_table='email_templates', seq_value=max_id + 1)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+#  public | email_outbox              | table | postgres  <-- email_outbox-v<VERSION>.json
+def restore_email_outbox_data():
+    """
+    EmailOutbox(BaseMixin, db.Model)
+    - attempts / created_at / dedupe_key / domain_event_id / error_json / id
+    - next_attempt_at / provider_msg_id / recipient_email / recipient_people_uuid
+    - rendered_body / rendered_subject / sent_at / status / uuid
+    (FK -> domain_events.id: restore domain_events first. Restored 'sending'
+    rows carry a stale delivery lease; the outbox recovery pass retries or
+    dead-letters them after restore.)
+    """
+    try:
+        with open(BACKUP_DATA_DIR + '/email_outbox-v{0}.json'.format(api_version), 'r') as infile:
+            email_outbox_dict = json.load(infile)
+        email_outbox = email_outbox_dict.get('email_outbox')
+        max_id = 0
+        for o in email_outbox:
+            t_id = int(o.get('id'))
+            if t_id > max_id:
+                max_id = t_id
+            stmt = insert(db.Table('email_outbox')).values(
+                attempts=o.get('attempts'),
+                created_at=normalize_date_to_utc(o.get('created_at')) if o.get('created_at') else None,
+                dedupe_key=o.get('dedupe_key'),
+                domain_event_id=o.get('domain_event_id'),
+                error_json=o.get('error_json'),
+                id=t_id,
+                next_attempt_at=normalize_date_to_utc(o.get('next_attempt_at')) if o.get('next_attempt_at') else None,
+                provider_msg_id=o.get('provider_msg_id'),
+                recipient_email=o.get('recipient_email'),
+                recipient_people_uuid=o.get('recipient_people_uuid'),
+                rendered_body=o.get('rendered_body'),
+                rendered_subject=o.get('rendered_subject'),
+                sent_at=normalize_date_to_utc(o.get('sent_at')) if o.get('sent_at') else None,
+                status=o.get('status'),
+                uuid=o.get('uuid')
+            ).on_conflict_do_nothing()
+            db.session.execute(stmt)
+        db.session.commit()
+        reset_serial_sequence(db_table='email_outbox', seq_value=max_id + 1)
     except Exception as exc:
         consoleLogger.error(exc)
 
@@ -1119,7 +1253,25 @@ def restore_projects_topics_data():
         consoleLogger.error(exc)
 
 
-# import projects_tags from JSON input file
+# helper for restore_quotas_data: the exporter writes resource_type as a
+# {'name','value'} dict and resource_unit as the bare enum value
+def _enum_name_from_backup(value, enum_cls):
+    """Return the DB enum name from exported enum name/value/dict shapes."""
+    if isinstance(value, dict):
+        value = value.get('name') or value.get('value')
+    if value is None:
+        return None
+    value = str(value)
+    if value in enum_cls.__members__:
+        return value
+    for member in enum_cls:
+        if value.casefold() in (member.name.casefold(), str(member.value).casefold()):
+            return member.name
+    raise ValueError(
+        'cannot map backup value {0!r} to enum {1}'.format(value, enum_cls.__name__))
+
+
+# import quotas from JSON input file
 def restore_quotas_data():
     """
     FabricQuotas(db.Model)
@@ -1145,12 +1297,12 @@ def restore_quotas_data():
             stmt = insert(db.Table('quotas')).values(
                 created_at=normalize_date_to_utc(q.get('created_at')),
                 id=q_id,
-                project_uuid=int(q.get('project_uuid')),
+                project_uuid=q.get('project_uuid'),
                 quota_limit=q.get('quota_limit'),
                 quota_used=q.get('quota_used'),
-                resource_type=q.get('resource_type'),
-                resource_unit=q.get('resource_unit'),
-                updated_at=normalize_date_to_utc(q.get('updated_at')) if k.get('updated_at') else None,
+                resource_type=_enum_name_from_backup(q.get('resource_type'), EnumResourceTypes),
+                resource_unit=_enum_name_from_backup(q.get('resource_unit'), EnumResourceUnits),
+                updated_at=normalize_date_to_utc(q.get('updated_at')) if q.get('updated_at') else None,
                 uuid=q.get('uuid')
             ).on_conflict_do_nothing()
             db.session.execute(stmt)
@@ -1496,6 +1648,213 @@ def verify_project_expiry():
         consoleLogger.error(exc)
 
 
+#  public | task_definitions          | table | postgres  <-- task_definitions-v<VERSION>.json
+def restore_task_definitions_data():
+    """
+    TaskDefinition(BaseMixin, TimestampMixin, TrackingMixin, db.Model)
+    - created / created_by_uuid / description / enabled / id / last_run_at
+    - max_runtime / metadata_json / modified / modified_by_uuid / name
+    - next_run_at / schedule_expr / schedule_kind / singleton_key / uuid
+    """
+    try:
+        with open(BACKUP_DATA_DIR + '/task_definitions-v{0}.json'.format(api_version), 'r') as infile:
+            task_definitions_dict = json.load(infile)
+        task_definitions = task_definitions_dict.get('task_definitions')
+        max_id = 0
+        for t in task_definitions:
+            t_id = int(t.get('id'))
+            if t_id > max_id:
+                max_id = t_id
+            stmt = insert(db.Table('task_definitions')).values(
+                created=normalize_date_to_utc(t.get('created')) if t.get('created') else None,
+                created_by_uuid=t.get('created_by_uuid'),
+                description=t.get('description'),
+                enabled=t.get('enabled'),
+                id=t_id,
+                last_run_at=normalize_date_to_utc(t.get('last_run_at')) if t.get('last_run_at') else None,
+                max_runtime=t.get('max_runtime'),
+                metadata_json=t.get('metadata_json'),
+                modified=normalize_date_to_utc(t.get('modified')) if t.get('modified') else None,
+                modified_by_uuid=t.get('modified_by_uuid'),
+                name=t.get('name'),
+                next_run_at=normalize_date_to_utc(t.get('next_run_at')) if t.get('next_run_at') else None,
+                schedule_expr=t.get('schedule_expr'),
+                schedule_kind=t.get('schedule_kind'),
+                singleton_key=t.get('singleton_key'),
+                uuid=t.get('uuid')
+            ).on_conflict_do_nothing()
+            db.session.execute(stmt)
+        db.session.commit()
+        reset_serial_sequence(db_table='task_definitions', seq_value=max_id + 1)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+#  public | task_runs                 | table | postgres  <-- task_runs-v<VERSION>.json
+def restore_task_runs_data():
+    """
+    TaskRun(BaseMixin, db.Model)
+    - error_json / finished_at / id / result_json / started_at / status
+    - task_definition_id (FK -> task_definitions.id, restore task_definitions first)
+    - uuid / worker_id
+    """
+    try:
+        with open(BACKUP_DATA_DIR + '/task_runs-v{0}.json'.format(api_version), 'r') as infile:
+            task_runs_dict = json.load(infile)
+        task_runs = task_runs_dict.get('task_runs')
+        max_id = 0
+        for r in task_runs:
+            t_id = int(r.get('id'))
+            if t_id > max_id:
+                max_id = t_id
+            stmt = insert(db.Table('task_runs')).values(
+                error_json=r.get('error_json'),
+                finished_at=normalize_date_to_utc(r.get('finished_at')) if r.get('finished_at') else None,
+                id=t_id,
+                result_json=r.get('result_json'),
+                started_at=normalize_date_to_utc(r.get('started_at')) if r.get('started_at') else None,
+                status=r.get('status'),
+                task_definition_id=r.get('task_definition_id'),
+                uuid=r.get('uuid'),
+                worker_id=r.get('worker_id')
+            ).on_conflict_do_nothing()
+            db.session.execute(stmt)
+        db.session.commit()
+        reset_serial_sequence(db_table='task_runs', seq_value=max_id + 1)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+#  public | job_queue                 | table | postgres  <-- job_queue-v<VERSION>.json
+def restore_job_queue_data():
+    """
+    JobQueue(BaseMixin, db.Model)
+    - attempts / enqueued_at / finished_at / id / job_type / last_error_json
+    - locked_by / locked_until / max_attempts / payload_json / priority
+    - resource_key / run_after / status / uuid
+
+    Restored 'claimed' rows carry a stale locked_until; the worker's
+    stale-lease sweep requeues or dead-letters them after restore.
+    """
+    try:
+        with open(BACKUP_DATA_DIR + '/job_queue-v{0}.json'.format(api_version), 'r') as infile:
+            job_queue_dict = json.load(infile)
+        job_queue = job_queue_dict.get('job_queue')
+        max_id = 0
+        for j in job_queue:
+            t_id = int(j.get('id'))
+            if t_id > max_id:
+                max_id = t_id
+            stmt = insert(db.Table('job_queue')).values(
+                attempts=j.get('attempts'),
+                enqueued_at=normalize_date_to_utc(j.get('enqueued_at')) if j.get('enqueued_at') else None,
+                finished_at=normalize_date_to_utc(j.get('finished_at')) if j.get('finished_at') else None,
+                id=t_id,
+                job_type=j.get('job_type'),
+                last_error_json=j.get('last_error_json'),
+                locked_by=j.get('locked_by'),
+                locked_until=normalize_date_to_utc(j.get('locked_until')) if j.get('locked_until') else None,
+                max_attempts=j.get('max_attempts'),
+                payload_json=j.get('payload_json'),
+                priority=j.get('priority'),
+                resource_key=j.get('resource_key'),
+                run_after=normalize_date_to_utc(j.get('run_after')) if j.get('run_after') else None,
+                status=j.get('status'),
+                uuid=j.get('uuid')
+            ).on_conflict_do_nothing()
+            db.session.execute(stmt)
+        db.session.commit()
+        reset_serial_sequence(db_table='job_queue', seq_value=max_id + 1)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+def restore_fabric_operations_data():
+    """
+    FabricOperation(BaseMixin, db.Model)
+    - created_at / current_step / error_json / id / idempotency_key
+    - lock_expires_at / lock_owner / operation_type / request_json
+    - requested_by_uuid / resource_type / resource_uuid / result_json
+    - status / updated_at / uuid
+
+    Restored 'running' rows carry a stale lock_expires_at; the worker's
+    operations sweep moves them to needs_reconciliation after restore, and
+    restored 'pending' rows past the pending TTL are failed by the same sweep.
+    """
+    try:
+        with open(BACKUP_DATA_DIR + '/fabric_operations-v{0}.json'.format(api_version), 'r') as infile:
+            fabric_operations_dict = json.load(infile)
+        fabric_operations = fabric_operations_dict.get('fabric_operations')
+        max_id = 0
+        for o in fabric_operations:
+            t_id = int(o.get('id'))
+            if t_id > max_id:
+                max_id = t_id
+            stmt = insert(db.Table('fabric_operations')).values(
+                created_at=normalize_date_to_utc(o.get('created_at')) if o.get('created_at') else None,
+                current_step=o.get('current_step'),
+                error_json=o.get('error_json'),
+                id=t_id,
+                idempotency_key=o.get('idempotency_key'),
+                lock_expires_at=normalize_date_to_utc(o.get('lock_expires_at')) if o.get('lock_expires_at') else None,
+                lock_owner=o.get('lock_owner'),
+                operation_type=o.get('operation_type'),
+                request_json=o.get('request_json'),
+                requested_by_uuid=o.get('requested_by_uuid'),
+                resource_type=o.get('resource_type'),
+                resource_uuid=o.get('resource_uuid'),
+                result_json=o.get('result_json'),
+                status=o.get('status'),
+                updated_at=normalize_date_to_utc(o.get('updated_at')) if o.get('updated_at') else None,
+                uuid=o.get('uuid')
+            ).on_conflict_do_nothing()
+            db.session.execute(stmt)
+        db.session.commit()
+        reset_serial_sequence(db_table='fabric_operations', seq_value=max_id + 1)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
+def restore_service_tokens_data():
+    """
+    ServiceToken(BaseMixin, TimestampMixin, TrackingMixin, db.Model)
+    - allowed_operations / created / created_by_uuid / expires_on / id
+    - last_used_at / modified / modified_by_uuid / name / revoked_at
+    - revoked_by_uuid / token_class / token_hash / token_id / uuid
+    """
+    try:
+        with open(BACKUP_DATA_DIR + '/service_tokens-v{0}.json'.format(api_version), 'r') as infile:
+            service_tokens_dict = json.load(infile)
+        service_tokens = service_tokens_dict.get('service_tokens')
+        max_id = 0
+        for s in service_tokens:
+            s_id = int(s.get('id'))
+            if s_id > max_id:
+                max_id = s_id
+            stmt = insert(db.Table('service_tokens')).values(
+                allowed_operations=s.get('allowed_operations'),
+                created=normalize_date_to_utc(s.get('created')) if s.get('created') else None,
+                created_by_uuid=s.get('created_by_uuid'),
+                expires_on=normalize_date_to_utc(s.get('expires_on')) if s.get('expires_on') else None,
+                id=s_id,
+                last_used_at=normalize_date_to_utc(s.get('last_used_at')) if s.get('last_used_at') else None,
+                modified=normalize_date_to_utc(s.get('modified')) if s.get('modified') else None,
+                modified_by_uuid=s.get('modified_by_uuid'),
+                name=s.get('name'),
+                revoked_at=normalize_date_to_utc(s.get('revoked_at')) if s.get('revoked_at') else None,
+                revoked_by_uuid=s.get('revoked_by_uuid'),
+                token_class=s.get('token_class'),
+                token_hash=s.get('token_hash'),
+                token_id=s.get('token_id'),
+                uuid=s.get('uuid')
+            ).on_conflict_do_nothing()
+            db.session.execute(stmt)
+        db.session.commit()
+        reset_serial_sequence(db_table='service_tokens', seq_value=max_id + 1)
+    except Exception as exc:
+        consoleLogger.error(exc)
+
+
 def reset_serial_sequence(db_table: str, seq_value: int):
     try:
         stmt = text('SELECT setval(pg_get_serial_sequence(\'{0}\',\'id\'),{1});'.format(db_table, str(seq_value)))
@@ -1531,6 +1890,18 @@ if __name__ == '__main__':
     # public | core_api_metrics           | table | postgres
     consoleLogger.info('restore core_api_metrics table')
     restore_core_api_metrics_data()
+
+    #  public | domain_events             | table | postgres
+    consoleLogger.info('restore domain_events table')
+    restore_domain_events_data()
+
+    #  public | email_templates           | table | postgres
+    consoleLogger.info('restore email_templates table')
+    restore_email_templates_data()
+
+    #  public | email_outbox              | table | postgres
+    consoleLogger.info('restore email_outbox table')
+    restore_email_outbox_data()
 
     #  public | groups                    | table | postgres
     consoleLogger.info('restore groups table')
@@ -1603,11 +1974,14 @@ if __name__ == '__main__':
     #  public | projects_tags             | table | postgres
     consoleLogger.info('restore projects_tags table')
     restore_projects_tags_data()
-    restore_projects_owners_data()
 
     #  public | projects_topics           | table | postgres
     consoleLogger.info('restore projects_topics table')
     restore_projects_topics_data()
+
+    #  public | quotas                    | table | postgres
+    consoleLogger.info('restore quotas table')
+    restore_quotas_data()
 
     #  public | preferences               | table | postgres
     consoleLogger.info('restore preferences table')
@@ -1632,6 +2006,26 @@ if __name__ == '__main__':
     #  public | task_timeout_tracker | table | postgres
     consoleLogger.info('restore task_timeout_tracker table')
     restore_task_timeout_tracker_data()
+
+    #  public | task_definitions          | table | postgres
+    consoleLogger.info('restore task_definitions table')
+    restore_task_definitions_data()
+
+    #  public | task_runs                 | table | postgres
+    consoleLogger.info('restore task_runs table')
+    restore_task_runs_data()
+
+    #  public | job_queue                 | table | postgres
+    consoleLogger.info('restore job_queue table')
+    restore_job_queue_data()
+
+    #  public | fabric_operations         | table | postgres
+    consoleLogger.info('restore fabric_operations table')
+    restore_fabric_operations_data()
+
+    #  public | service_tokens            | table | postgres
+    consoleLogger.info('restore service_tokens table')
+    restore_service_tokens_data()
 
     #  public | testbed_info              | table | postgres
     consoleLogger.info('restore testbed_info table')

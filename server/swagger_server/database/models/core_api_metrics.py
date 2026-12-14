@@ -23,6 +23,8 @@ class CoreApiMetrics(BaseMixin, db.Model):
     query: db.Query
     __tablename__ = 'core_api_metrics'
     __allow_unmapped__ = True
+    # step 13a: one row per metrics_type (enables ON CONFLICT DO UPDATE refresh)
+    __table_args__ = (db.UniqueConstraint('metrics_type', name='uq_core_api_metrics_type'),)
 
     json_data = db.Column(JSONB, nullable=False)
     last_updated = db.Column(db.DateTime(timezone=True), nullable=False)

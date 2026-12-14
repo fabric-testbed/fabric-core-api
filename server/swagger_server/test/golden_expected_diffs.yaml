@@ -1,0 +1,9 @@
+# Register intentional golden-response changes here before recapturing goldens.
+#
+# Shape:
+# expected_diffs:
+#   operation_id:
+#     reason: "Why this behavior change is intentional."
+#
+# Keep empty until the first approved behavior change lands.
+expected_diffs: {}

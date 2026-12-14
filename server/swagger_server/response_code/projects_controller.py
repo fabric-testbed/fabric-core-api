@@ -1,7 +1,9 @@
 import enum
 import os
 from datetime import datetime, timezone
+from uuid import uuid4
 
+from flask import request
 from sqlalchemy import func
 
 from swagger_server.api_logger import consoleLogger, metricsLogger
@@ -34,15 +36,19 @@ from swagger_server.models.status200_ok_paginated import Status200OkPaginatedLin
 from swagger_server.response_code import (PROJECTS_COMMUNITIES, PROJECTS_FUNDING_AGENCIES,
                                           PROJECTS_FUNDING_DIRECTORATES, PROJECTS_PREFERENCES,
                                           PROJECTS_PROFILE_PREFERENCES, PROJECTS_TAGS)
-from swagger_server.response_code.comanage_utils import update_comanage_group
 from swagger_server.response_code.core_api_utils import add_core_api_event, normalize_date_to_utc
 from swagger_server.response_code.cors_response import cors_200, cors_400, cors_401, cors_403, cors_404, cors_500
-from swagger_server.response_code.decorators import login_required
-from swagger_server.response_code.email_utils import send_fabric_email
+from swagger_server.response_code.decorators import login_or_token_required, login_required
 from swagger_server.response_code.people_utils import get_person_by_login_claims
 from swagger_server.response_code.profiles_utils import get_fabric_matrix, \
     get_profile_projects, update_profiles_projects_keywords, update_profiles_projects_references
-from swagger_server.response_code.projects_utils import create_fabric_project_from_api, get_project_membership, \
+from swagger_server.response_code.project_create_saga import RENDER_PROJECT, replay_project_create_operation_if_present, \
+    run_project_create_operation
+from swagger_server.response_code.project_mutations import OP_CREATORS, OP_LEAD, OP_MEMBERS, \
+    OP_OWNERS, OP_RENAME, OP_RETIRE, OP_TOKEN_HOLDERS, project_locked_response, \
+    replay_project_mutation_if_present, run_project_mutation
+from swagger_server.response_code.response_utils import array_difference
+from swagger_server.response_code.projects_utils import get_project_membership, \
     get_project_tags, get_projects_personnel, get_projects_quotas, get_projects_storage, \
     project_is_editable_by_api_user, project_type_requires_facility_operator, projects_set_active, \
     update_projects_communities, update_projects_personnel, update_projects_project_funding, update_projects_tags, \
@@ -51,6 +57,7 @@ from swagger_server.response_code.response_utils import is_valid_url
 
 # Constants
 _SERVER_URL = os.getenv('CORE_API_SERVER_URL', '')
+_PROJECT_RENAME_PATCH_KEYS = {'name'}
 
 
 class EnumSearchSetTypes(enum.Enum):
@@ -58,6 +65,35 @@ class EnumSearchSetTypes(enum.Enum):
     description = 2
     topics = 3
     type = 4
+
+
+def _project_patch_honors_async_for_name(body: ProjectsPatch) -> bool:
+    """Only pure rename patches may return 202.
+
+    ``PATCH /projects/{uuid}`` still handles the other project fields inline,
+    so mixed requests must keep the rename synchronous and continue through the
+    rest of the handler.
+    """
+    try:
+        raw_body = request.get_json(silent=True)
+    except RuntimeError:
+        raw_body = None
+    if isinstance(raw_body, dict):
+        supplied = {key for key, value in raw_body.items() if value is not None}
+        return bool(supplied) and supplied <= _PROJECT_RENAME_PATCH_KEYS
+    return not (
+        getattr(body, 'description', None) not in (None, '') or
+        getattr(body, 'is_public', None) is not None or
+        getattr(body, 'preferences', None) not in (None, {}) or
+        getattr(body, 'project_type', None) not in (None, '', EnumProjectTypes.research.name)
+    )
+
+
+def _project_patch_has_name(body: ProjectsPatch) -> bool:
+    try:
+        return body.name is not None and len(body.name) != 0
+    except AttributeError:
+        return False
 
 
 def _project_uuids_for_person(fab_person: FabricPeople) -> list:
@@ -508,6 +544,17 @@ def projects_post(body: ProjectsPost = None) -> ProjectsDetails:  # noqa: E501
             return cors_403(
                 details="User: '{0}' is not registered as an active FABRIC user or not in group '{1}'".format(
                     api_user.display_name, os.getenv('COU_NAME_PROJECT_ADMINS')))
+        replay = replay_project_create_operation_if_present()
+        if replay is not None:
+            if isinstance(replay, tuple) and replay[0] == RENDER_PROJECT:
+                return projects_uuid_get(uuid=replay[1])
+            return replay
+        # only a facility operator may assign these project types. Ordered
+        # BELOW the replay deliberately: replay short-circuits every
+        # body-dependent step, because a replayed key describes a request that
+        # already passed this check when it was first accepted. Relative to the
+        # other checks this keeps 1.x's order -- still ahead of the
+        # project_lead lookup, so a fresh request behaves exactly as on main.
         if project_type_requires_facility_operator(body.project_type) and not api_user.is_facility_operator():
             details = 'Invalid project type: {0}, must be set by facility-operator'.format(body.project_type)
             consoleLogger.error(details)
@@ -517,22 +564,22 @@ def projects_post(body: ProjectsPost = None) -> ProjectsDetails:  # noqa: E501
         if not project_lead:
             return cors_400(
                 details='InvalidProjectLead: User with uuid={0} not found'.format(body.project_lead))
-        # create Project
-        fab_project = create_fabric_project_from_api(body=body, project_creator=api_user)
-        # NOTE: projects must be reviewed by a facility-operator / project-admin prior to becoming active (v1.8.1)
-        fab_project.active = False
-        db.session.commit()
-        # add event project_create
-        add_core_api_event(event=EnumEvents.project_create.name,
-                           event_date=fab_project.created,
-                           event_triggered_by=api_user.uuid,
-                           event_type=EnumEventTypes.projects.name,
-                           people_uuid=api_user.uuid,
-                           project_is_public=fab_project.is_public,
-                           project_uuid=fab_project.uuid
-                           )
-        # TODO: notification email project_create
-        return projects_uuid_get(uuid=str(fab_project.uuid))
+        # create Project through the operations control plane (step 12b saga);
+        # projects stay non-active/review-required prior to review (v1.8.1)
+        payload = {
+            'created_by_uuid': str(api_user.uuid),
+            'description': body.description,
+            'is_public': body.is_public,
+            'name': body.name,
+            'project_lead': body.project_lead,
+            'project_type': body.project_type,
+            'project_uuid': str(uuid4()),
+        }
+        outcome = run_project_create_operation(
+            requested_by_uuid=str(api_user.uuid), payload=payload)
+        if isinstance(outcome, tuple) and outcome[0] == RENDER_PROJECT:
+            return projects_uuid_get(uuid=outcome[1])
+        return outcome
     except Exception as exc:
         details = 'Oops! something went wrong with projects_post(): {0}'.format(exc)
         consoleLogger.error(details)
@@ -672,6 +719,10 @@ def projects_uuid_communities_patch(uuid: str,
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
+        # step 13a: refuse local edits while an operation holds the project (423)
+        locked = project_locked_response(str(fab_project.uuid))
+        if locked is not None:
+            return locked
         # check for communities
         try:
             if len(body.communities) == 0:
@@ -723,43 +774,25 @@ def projects_uuid_delete(uuid: str):  # noqa: E501
         fab_project = FabricProjects.query.filter_by(uuid=uuid).one_or_none()
         if not fab_project:
             return cors_404(details="No match for Project with uuid = '{0}'".format(uuid))
+        if os.getenv('CORE_API_DEPLOYMENT_TIER') in ['alpha', 'beta', 'production']:
+            # Replay before editability: the original requester must still get
+            # the recorded outcome after the retire step sets retired_date.
+            replay = replay_project_mutation_if_present(OP_RETIRE, uuid, api_user=api_user)
+            if replay is not None:
+                return replay
         # can api_user edit project
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
         if os.getenv('CORE_API_DEPLOYMENT_TIER') in ['alpha', 'beta', 'production']:
-            # retired - do not allow beta or production projects to be hard deleted
-            now = datetime.now(timezone.utc)
-            fab_project.active = False
-            fab_project.expires_on = now if fab_project.expires_on > now else fab_project.expires_on
-            fab_project.is_locked = True
-            fab_project.modified = now
-            fab_project.modified_by = api_user
-            fab_project.retired_on = now
-            fab_project.review_required = False
-            db.session.commit()
-            details = "Project: '{0}' has been successfully retired".format(fab_project.name)
-            # add event project_retire
-            add_core_api_event(event=EnumEvents.project_retire.name,
-                               event_date=fab_project.retired_on,
-                               event_triggered_by=api_user.uuid,
-                               event_type=EnumEventTypes.projects.name,
-                               people_uuid=api_user.uuid,
-                               project_is_public=fab_project.is_public,
-                               project_uuid=fab_project.uuid
-                               )
-            # TODO: notification email project_retire
-            # send email - project_retire
-            to_email = fab_project.project_lead.preferred_email
-            email_type = 'project_retire'
-            people_uuid = str(api_user.uuid)
-            project_uuid = str(fab_project.uuid)
-            send_fabric_email(
-                email_type=email_type,
-                to_email=to_email,
-                project_uuid=project_uuid,
-                people_uuid=people_uuid
-            )
+            # retire through the operations control plane (step 12d saga);
+            # fixes the legacy non-column writes (retired_on/modified_by) so
+            # retired_date finally persists
+            return run_project_mutation(OP_RETIRE, str(fab_project.uuid), str(api_user.uuid), {
+                'project_uuid': str(fab_project.uuid),
+                'project_name': fab_project.name,
+                'requested_by_uuid': str(api_user.uuid),
+            }, api_user=api_user)
         # TODO: projects are no longer deleted, but retired as a soft delete
         # else:
         #     # deleted - alpha projects can be hard deleted
@@ -930,6 +963,10 @@ def projects_uuid_project_funding_patch(uuid: str, body: ProjectsFundingPatchPro
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
+        # step 13a: refuse local edits while an operation holds the project (423)
+        locked = project_locked_response(str(fab_project.uuid))
+        if locked is not None:
+            return locked
         # check for project funding
         try:
             if len(body.project_funding) == 0:
@@ -971,6 +1008,7 @@ def projects_uuid_project_funding_patch(uuid: str, body: ProjectsFundingPatchPro
         return cors_500(details=details)
 
 
+@login_or_token_required
 def projects_uuid_project_lead_patch(uuid, body=None):  # noqa: E501
     """Update Project Lead as Project Admin
 
@@ -996,74 +1034,33 @@ def projects_uuid_project_lead_patch(uuid, body=None):  # noqa: E501
             return cors_403(
                 details="User: '{0}' is not registered as an active FABRIC user or not in group '{1}'".format(
                     api_user.display_name, os.getenv('COU_NAME_FACILITY_OPERATORS')))
-        # check for project_lead
-        try:
-            # validate project_lead
-            project_lead = None
-            try:
-                project_lead_uuid = str(body.project_lead)
-                project_lead = FabricPeople.query.filter(
-                    FabricPeople.uuid == project_lead_uuid
-                ).first()
-                if project_lead:
-                    is_owner = project_lead.is_project_owner(project_uuid=str(fab_project.uuid))
-                    if not is_owner:
-                        return cors_400(
-                            details='NotProjectOwner: User with uuid={0} must be a project owner before being assigned project lead'.format(
-                                project_lead_uuid))
-                else:
-                    return cors_400(
-                        details='InvalidUserID: User with uuid={0} not found'.format(project_lead_uuid))
-                # update project project_lead if new lead is different from prior lead
-                project_lead_orig = fab_project.project_lead
-                if project_lead_orig.uuid != project_lead.uuid:
-                    # send email - project_remove_lead
-                    to_email = project_lead_orig.preferred_email
-                    email_type = 'project_remove_lead'
-                    people_uuid = str(api_user.uuid)
-                    project_uuid = str(fab_project.uuid)
-                    send_fabric_email(
-                        email_type=email_type,
-                        to_email=to_email,
-                        project_uuid=project_uuid,
-                        people_uuid=people_uuid
-                    )
-                    fab_project.project_lead = project_lead
-                    db.session.commit()
-                    # send email - project_add_lead
-                    to_email = project_lead.preferred_email
-                    email_type = 'project_add_lead'
-                    people_uuid = str(api_user.uuid)
-                    project_uuid = str(fab_project.uuid)
-                    send_fabric_email(
-                        email_type=email_type,
-                        to_email=to_email,
-                        project_uuid=project_uuid,
-                        people_uuid=people_uuid
-                    )
-                    # metrics log - Project project_lead was modified:
-                    # 2022-09-06 19:45:56,022 Project event prj:dead-beef-dead-beef modify expires_on by usr:dead-beef-dead-beef
-                    log_msg = 'Project event prj:{0} modify \'project_lead={1}\' by usr:{2}'.format(
-                        str(fab_project.uuid),
-                        str(project_lead),
-                        str(api_user.uuid))
-                    metricsLogger.info(log_msg)
-            except ValueError as exc:
-                details = 'Exception: project_lead: {0}'.format(exc)
-                consoleLogger.error(details)
-        except Exception as exc:
-            consoleLogger.info("NOP: projects_uuid_project_lead_patch(): 'expires_on' - {0}".format(exc))
-        # update project active status
-        projects_set_active(fab_project=fab_project)
-        # create response
-        patch_info = Status200OkNoContentResults()
-        patch_info.details = "Project: '{0}' has been successfully updated".format(fab_project.name)
-        response = Status200OkNoContent()
-        response.results = [patch_info]
-        response.size = len(response.results)
-        response.status = 200
-        response.type = 'no_content'
-        return cors_200(response_body=response)
+        # Idempotency-Key replay BEFORE mutable-state validation (12b rule)
+        replay = replay_project_mutation_if_present(OP_LEAD, uuid, api_user=api_user)
+        if replay is not None:
+            return replay
+        # validate project_lead (legacy texts)
+        project_lead_uuid = str(body.project_lead)
+        project_lead = FabricPeople.query.filter(FabricPeople.uuid == project_lead_uuid).first()
+        if not project_lead:
+            return cors_400(
+                details='InvalidUserID: User with uuid={0} not found'.format(project_lead_uuid))
+        if not project_lead.is_project_owner(project_uuid=str(fab_project.uuid)):
+            return cors_400(
+                details='NotProjectOwner: User with uuid={0} must be a project owner before being assigned project lead'.format(
+                    project_lead_uuid))
+        # lead change through the operations control plane (step 12d)
+        outcome = run_project_mutation(OP_LEAD, str(fab_project.uuid), str(api_user.uuid), {
+            'project_uuid': str(fab_project.uuid),
+            'project_name': fab_project.name,
+            'requested_by_uuid': str(api_user.uuid),
+            'new_lead_uuid': project_lead_uuid,
+        }, api_user=api_user)
+        if getattr(outcome, 'status_code', None) == 200:
+            # legacy parity: recompute the derived active flag (sync path only;
+            # the async path is recomputed by the worker's project_lifecycle
+            # sweep - step 13b retired the GET-path recompute)
+            projects_set_active(fab_project=fab_project)
+        return outcome
 
     except Exception as exc:
         details = 'Oops! something went wrong with projects_uuid_project_lead_patch(): {0}'.format(exc)
@@ -1098,8 +1095,8 @@ def projects_uuid_get(uuid: str) -> ProjectsDetails:  # noqa: E501
         fab_project = FabricProjects.query.filter_by(uuid=uuid).one_or_none()
         if not fab_project:
             return cors_404(details="No match for Project with uuid = '{0}'".format(uuid))
-        # update active status as needed
-        projects_set_active(fab_project=fab_project)
+        # pure read (step 13b): lifecycle state (active/review/locked/retired)
+        # is recomputed by the worker's project_lifecycle sweep, never on GET
         # set ProjectsOne object
         project_one = ProjectsOne()
         if not is_anonymous:
@@ -1179,8 +1176,12 @@ def projects_uuid_get(uuid: str) -> ProjectsDetails:  # noqa: E501
             project_one.communities = [c.community for c in fab_project.communities]
             project_one.description = fab_project.description
             project_one.fabric_matrix = get_fabric_matrix(project_id=fab_project.id)
+            # assigned from the row: these used to reach the wire as ProjectsOne
+            # constructor defaults (false/true), reporting state no row held.
+            project_one.is_locked = bool(fab_project.is_locked)
             project_one.is_public = fab_project.is_public
             project_one.name = fab_project.name
+            project_one.review_required = bool(fab_project.review_required)
             project_one.project_funding = [
                 {"agency": pf.agency, "agency_other": pf.agency_other, "award_amount": pf.award_amount,
                  "award_number": pf.award_number, "directorate": pf.directorate}
@@ -1224,6 +1225,14 @@ def projects_uuid_patch(uuid: str = None, body: ProjectsPatch = None) -> Status2
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
+        if _project_patch_has_name(body):
+            replay = replay_project_mutation_if_present(OP_RENAME, uuid, api_user=api_user)
+            if replay is not None:
+                return replay
+        # step 13a: refuse local edits while an operation holds the project (423)
+        locked = project_locked_response(str(fab_project.uuid))
+        if locked is not None:
+            return locked
         # check for description
         try:
             if len(body.description) != 0:
@@ -1259,30 +1268,22 @@ def projects_uuid_patch(uuid: str = None, body: ProjectsPatch = None) -> Status2
                 metricsLogger.info(log_msg)
         except Exception as exc:
             consoleLogger.info("NOP: projects_uuid_patch(): 'is_public' - {0}".format(exc))
-        # check for name
+        # check for name: renames go through the operations control plane
+        # (step 12d saga - COU descriptions carry the project name); on 200 the
+        # patch continues to its remaining fields, other outcomes surface as-is
         try:
-            if len(body.name) != 0:
-                # co_cou_id_pc is NULL post-v1.10.0 (project creator decoupled
-                # from COmanage); only the -pm / -po / -tk COUs are renamed.
-                is_pm_name = update_comanage_group(co_cou_id=fab_project.co_cou_id_pm, description=body.name)
-                is_po_name = update_comanage_group(co_cou_id=fab_project.co_cou_id_po, description=body.name)
-                is_tk_name = update_comanage_group(co_cou_id=fab_project.co_cou_id_tk, description=body.name)
-                if is_pm_name and is_po_name and is_tk_name:
-                    fab_project.name = body.name
-                    db.session.commit()
-                    consoleLogger.info(
-                        'UPDATE: FabricProjects: uuid={0}, name={1}'.format(fab_project.uuid, fab_project.name))
-                    # metrics log - Project name modified:
-                    # 2022-09-06 19:45:56,022 Project event prj:dead-beef-dead-beef modify name NAME by usr:dead-beef-dead-beef
-                    log_msg = 'Project event prj:{0} modify name \'{1}\' by usr:{2}'.format(
-                        str(fab_project.uuid),
-                        fab_project.name,
-                        str(api_user.uuid))
-                    metricsLogger.info(log_msg)
-                else:
-                    consoleLogger.error(
-                        'ERROR: FabricProjects: uuid={0}, name={1}'.format(fab_project.uuid, fab_project.name))
-        except Exception as exc:
+            if _project_patch_has_name(body):
+                outcome = run_project_mutation(
+                    OP_RENAME, str(fab_project.uuid), str(api_user.uuid), {
+                        'project_uuid': str(fab_project.uuid),
+                        'project_name': body.name,
+                        'requested_by_uuid': str(api_user.uuid),
+                        'name': body.name,
+                    }, honor_respond_async=_project_patch_honors_async_for_name(body),
+                    api_user=api_user)
+                if getattr(outcome, 'status_code', None) != 200:
+                    return outcome
+        except AttributeError as exc:
             consoleLogger.info("NOP: projects_uuid_patch(): 'name' - {0}".format(exc))
         # check for preferences
         try:
@@ -1385,43 +1386,60 @@ def projects_uuid_personnel_patch(uuid: str = None,
         fab_project = FabricProjects.query.filter_by(uuid=uuid).one_or_none()
         if not fab_project:
             return cors_404(details="No match for Project with uuid = '{0}'".format(uuid))
+        # Replay supplied operations before editability: a retry of the same
+        # key must see recorded outcomes even if the project became retired.
+        replay_response = None
+        supplied_operations = [
+            (OP_MEMBERS, body.project_members),
+            (OP_OWNERS, body.project_owners),
+        ]
+        supplied_count = 0
+        replay_count = 0
+        for op_const, supplied in supplied_operations:
+            if supplied is None:
+                continue
+            supplied_count += 1
+            replay = replay_project_mutation_if_present(op_const, uuid, api_user=api_user)
+            if replay is None:
+                continue
+            replay_response = replay
+            replay_count += 1
+            if getattr(replay, 'status_code', 500) != 200:
+                return replay
+        if replay_response is not None and replay_count == supplied_count:
+            return replay_response
         # can api_user edit project
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
-        # check for project_members
-        try:
-            if len(body.project_members) == 0:
-                body.project_members = []
-            # add project_members
-            fab_project.is_locked = True
-            db.session.commit()
-            update_projects_personnel(api_user=api_user, fab_project=fab_project, personnel=body.project_members,
-                                      personnel_type='members', operation='batch')
-            fab_project.is_locked = False
-            db.session.commit()
-        except Exception as exc:
-            consoleLogger.info("NOP: projects_uuid_personnel_patch(): 'project_members' - {0}".format(exc))
-            fab_project.is_locked = False
-            db.session.commit()
-
-        # check for project_owners
-        try:
-            if len(body.project_owners) == 0:
-                body.project_owners = []
-            # add project_owners
-            fab_project.is_locked = True
-            db.session.commit()
-            update_projects_personnel(api_user=api_user, fab_project=fab_project, personnel=body.project_owners,
-                                      personnel_type='owners', operation='batch')
-            fab_project.is_locked = False
-            db.session.commit()
-        except Exception as exc:
-            consoleLogger.info("NOP: projects_uuid_personnel_patch(): 'project_owners' - {0}".format(exc))
-            fab_project.is_locked = False
-            db.session.commit()
-
-        # create response
+        # combined endpoint (step 12d): one operation per personnel type,
+        # SYNC-ONLY (async opt-in lives on the single-purpose endpoints)
+        last_response = None
+        for op_const, supplied, junction in (
+                (OP_MEMBERS, body.project_members, 'project_members'),
+                (OP_OWNERS, body.project_owners, 'project_owners')):
+            if supplied is None:
+                continue
+            personnel = list(set(supplied))
+            for p_uuid in personnel:
+                if not FabricPeople.query.filter_by(uuid=p_uuid).one_or_none():
+                    return cors_404(details="No match for People with uuid = '{0}'".format(p_uuid))
+            p_orig = [str(p.uuid) for p in getattr(fab_project, junction)]
+            payload = {
+                'project_uuid': str(fab_project.uuid),
+                'project_name': fab_project.name,
+                'requested_by_uuid': str(api_user.uuid),
+                'add': array_difference(personnel, p_orig),
+                'remove': array_difference(p_orig, personnel),
+            }
+            last_response = run_project_mutation(
+                op_const, str(fab_project.uuid), str(api_user.uuid), payload,
+                honor_respond_async=False, api_user=api_user)
+            if getattr(last_response, 'status_code', 500) != 200:
+                return last_response
+        if last_response is not None:
+            return last_response
+        # neither list supplied: legacy no-op success
         patch_info = Status200OkNoContentResults()
         patch_info.details = "Project: '{0}' has been successfully updated".format(fab_project.name)
         response = Status200OkNoContent()
@@ -1640,35 +1658,40 @@ def projects_uuid_project_creators_patch(operation: str = None, uuid: str = None
         fab_project = FabricProjects.query.filter_by(uuid=uuid).one_or_none()
         if not fab_project:
             return cors_404(details="No match for Project with uuid = '{0}'".format(uuid))
+        # Idempotency-Key replay BEFORE mutable-state validation/editability (12b rule)
+        replay = replay_project_mutation_if_present(OP_CREATORS, uuid, api_user=api_user)
+        if replay is not None:
+            return replay
         # can api_user edit project
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
-        # check for project_creators
-        try:
-            if len(body.project_creators) == 0:
-                body.project_creators = []
-            # add project_creators
-            fab_project.is_locked = True
-            db.session.commit()
-            update_projects_personnel(api_user=api_user, fab_project=fab_project, personnel=body.project_creators,
-                                      personnel_type='creators', operation=operation)
-            fab_project.is_locked = False
-            db.session.commit()
-        except Exception as exc:
-            consoleLogger.info("NOP: projects_uuid_project_creators_patch(): 'project_creators' - {0}".format(exc))
-            fab_project.is_locked = False
-            db.session.commit()
-
-        # create response
-        patch_info = Status200OkNoContentResults()
-        patch_info.details = "Project: '{0}' has been successfully updated".format(fab_project.name)
-        response = Status200OkNoContent()
-        response.results = [patch_info]
-        response.size = len(response.results)
-        response.status = 200
-        response.type = 'no_content'
-        return cors_200(response_body=response)
+        # resolve add/remove AT ADMISSION and run through the operations
+        # control plane (step 12d): the active-operation index replaces the
+        # legacy is_locked lock-wrap (423 on a concurrent mutation)
+        personnel = list(set(body.project_creators or []))
+        for p_uuid in personnel:
+            if not FabricPeople.query.filter_by(uuid=p_uuid).one_or_none():
+                return cors_404(details="No match for People with uuid = '{0}'".format(p_uuid))
+        if operation == 'batch':
+            p_orig = [str(p.uuid) for p in fab_project.project_creators]
+            p_add = array_difference(personnel, p_orig)
+            p_remove = array_difference(p_orig, personnel)
+        elif operation == 'add':
+            p_add, p_remove = personnel, []
+        elif operation == 'remove':
+            p_add, p_remove = [], personnel
+        else:
+            return cors_400(details="Projects PATCH: provide a valid operation (add|remove|batch)")
+        payload = {
+            'project_uuid': str(fab_project.uuid),
+            'project_name': fab_project.name,
+            'requested_by_uuid': str(api_user.uuid),
+            'add': p_add,
+            'remove': p_remove,
+        }
+        return run_project_mutation(OP_CREATORS, str(fab_project.uuid), str(api_user.uuid), payload,
+                                    api_user=api_user)
 
     except Exception as exc:
         details = 'Oops! something went wrong with projects_uuid_project_creators_patch(): {0}'.format(exc)
@@ -1699,35 +1722,40 @@ def projects_uuid_project_members_patch(operation: str = None, uuid: str = None,
         fab_project = FabricProjects.query.filter_by(uuid=uuid).one_or_none()
         if not fab_project:
             return cors_404(details="No match for Project with uuid = '{0}'".format(uuid))
+        # Idempotency-Key replay BEFORE mutable-state validation/editability (12b rule)
+        replay = replay_project_mutation_if_present(OP_MEMBERS, uuid, api_user=api_user)
+        if replay is not None:
+            return replay
         # can api_user edit project
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
-        # check for project_members
-        try:
-            if len(body.project_members) == 0:
-                body.project_members = []
-            # add project_members
-            fab_project.is_locked = True
-            db.session.commit()
-            update_projects_personnel(api_user=api_user, fab_project=fab_project, personnel=body.project_members,
-                                      personnel_type='members', operation=operation)
-            fab_project.is_locked = False
-            db.session.commit()
-        except Exception as exc:
-            consoleLogger.info("NOP: projects_uuid_project_members_patch(): 'project_members' - {0}".format(exc))
-            fab_project.is_locked = False
-            db.session.commit()
-
-        # create response
-        patch_info = Status200OkNoContentResults()
-        patch_info.details = "Project: '{0}' has been successfully updated".format(fab_project.name)
-        response = Status200OkNoContent()
-        response.results = [patch_info]
-        response.size = len(response.results)
-        response.status = 200
-        response.type = 'no_content'
-        return cors_200(response_body=response)
+        # resolve add/remove AT ADMISSION and run through the operations
+        # control plane (step 12d): the active-operation index replaces the
+        # legacy is_locked lock-wrap (423 on a concurrent mutation)
+        personnel = list(set(body.project_members or []))
+        for p_uuid in personnel:
+            if not FabricPeople.query.filter_by(uuid=p_uuid).one_or_none():
+                return cors_404(details="No match for People with uuid = '{0}'".format(p_uuid))
+        if operation == 'batch':
+            p_orig = [str(p.uuid) for p in fab_project.project_members]
+            p_add = array_difference(personnel, p_orig)
+            p_remove = array_difference(p_orig, personnel)
+        elif operation == 'add':
+            p_add, p_remove = personnel, []
+        elif operation == 'remove':
+            p_add, p_remove = [], personnel
+        else:
+            return cors_400(details="Projects PATCH: provide a valid operation (add|remove|batch)")
+        payload = {
+            'project_uuid': str(fab_project.uuid),
+            'project_name': fab_project.name,
+            'requested_by_uuid': str(api_user.uuid),
+            'add': p_add,
+            'remove': p_remove,
+        }
+        return run_project_mutation(OP_MEMBERS, str(fab_project.uuid), str(api_user.uuid), payload,
+                                    api_user=api_user)
 
     except Exception as exc:
         details = 'Oops! something went wrong with projects_uuid_project_members_patch(): {0}'.format(exc)
@@ -1758,35 +1786,40 @@ def projects_uuid_project_owners_patch(operation: str = None, uuid: str = None,
         fab_project = FabricProjects.query.filter_by(uuid=uuid).one_or_none()
         if not fab_project:
             return cors_404(details="No match for Project with uuid = '{0}'".format(uuid))
+        # Idempotency-Key replay BEFORE mutable-state validation/editability (12b rule)
+        replay = replay_project_mutation_if_present(OP_OWNERS, uuid, api_user=api_user)
+        if replay is not None:
+            return replay
         # can api_user edit project
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
-        # check for project_owners
-        try:
-            if len(body.project_owners) == 0:
-                body.project_owners = []
-            # add project_owners
-            fab_project.is_locked = True
-            db.session.commit()
-            update_projects_personnel(api_user=api_user, fab_project=fab_project, personnel=body.project_owners,
-                                      personnel_type='owners', operation=operation)
-            fab_project.is_locked = False
-            db.session.commit()
-        except Exception as exc:
-            consoleLogger.info("NOP: projects_uuid_project_owners_patch(): 'project_owners' - {0}".format(exc))
-            fab_project.is_locked = False
-            db.session.commit()
-
-        # create response
-        patch_info = Status200OkNoContentResults()
-        patch_info.details = "Project: '{0}' has been successfully updated".format(fab_project.name)
-        response = Status200OkNoContent()
-        response.results = [patch_info]
-        response.size = len(response.results)
-        response.status = 200
-        response.type = 'no_content'
-        return cors_200(response_body=response)
+        # resolve add/remove AT ADMISSION and run through the operations
+        # control plane (step 12d): the active-operation index replaces the
+        # legacy is_locked lock-wrap (423 on a concurrent mutation)
+        personnel = list(set(body.project_owners or []))
+        for p_uuid in personnel:
+            if not FabricPeople.query.filter_by(uuid=p_uuid).one_or_none():
+                return cors_404(details="No match for People with uuid = '{0}'".format(p_uuid))
+        if operation == 'batch':
+            p_orig = [str(p.uuid) for p in fab_project.project_owners]
+            p_add = array_difference(personnel, p_orig)
+            p_remove = array_difference(p_orig, personnel)
+        elif operation == 'add':
+            p_add, p_remove = personnel, []
+        elif operation == 'remove':
+            p_add, p_remove = [], personnel
+        else:
+            return cors_400(details="Projects PATCH: provide a valid operation (add|remove|batch)")
+        payload = {
+            'project_uuid': str(fab_project.uuid),
+            'project_name': fab_project.name,
+            'requested_by_uuid': str(api_user.uuid),
+            'add': p_add,
+            'remove': p_remove,
+        }
+        return run_project_mutation(OP_OWNERS, str(fab_project.uuid), str(api_user.uuid), payload,
+                                    api_user=api_user)
 
     except Exception as exc:
         details = 'Oops! something went wrong with projects_uuid_project_owners_patch(): {0}'.format(exc)
@@ -1794,6 +1827,7 @@ def projects_uuid_project_owners_patch(operation: str = None, uuid: str = None,
         return cors_500(details=details)
 
 
+@login_or_token_required
 def projects_uuid_review_required_patch(uuid, body=None):  # noqa: E501
     """Update Project review status as Project Admin
 
@@ -1889,6 +1923,10 @@ def projects_uuid_tags_patch(uuid: str, body: ProjectsTagsPatch = None) -> Statu
             return cors_403(
                 details="User: '{0}' is not registered as an active FABRIC user or not in group '{1}'".format(
                     api_user.display_name, os.getenv('COU_NAME_FACILITY_OPERATORS')))
+        # step 13a: refuse local edits while an operation holds the project (423)
+        locked = project_locked_response(str(fab_project.uuid))
+        if locked is not None:
+            return locked
         # check for tags
         try:
             if len(body.tags) == 0:
@@ -1946,6 +1984,10 @@ def projects_uuid_token_holders_patch(operation: str = None, uuid: str = None,
         fab_project = FabricProjects.query.filter_by(uuid=uuid).one_or_none()
         if not fab_project:
             return cors_404(details="No match for Project with uuid = '{0}'".format(uuid))
+        # Idempotency-Key replay BEFORE mutable-state validation/role checks (12b rule)
+        replay = replay_project_mutation_if_present(OP_TOKEN_HOLDERS, uuid, api_user=api_user)
+        if replay is not None:
+            return replay
         # verify active facility-operator
         if not api_user.active or (not api_user.is_facility_operator() and not api_user.is_project_admin()):
             return cors_403(
@@ -1955,31 +1997,32 @@ def projects_uuid_token_holders_patch(operation: str = None, uuid: str = None,
         for p_uuid in body.token_holders:
             if not FabricPeople.query.filter_by(uuid=p_uuid).one_or_none():
                 return cors_404(details="No match for People with uuid = '{0}'".format(p_uuid))
-        # check for token_holders
-        try:
-            if len(body.token_holders) == 0:
-                body.token_holders = []
-            # add project_members
-            fab_project.is_locked = True
-            db.session.commit()
-            update_projects_token_holders(api_user=api_user, fab_project=fab_project, token_holders=body.token_holders,
-                                          operation=operation)
-            fab_project.is_locked = False
-            db.session.commit()
-        except Exception as exc:
-            consoleLogger.info("NOP: projects_uuid_token_holders_patch(): 'token_holders' - {0}".format(exc))
-            fab_project.is_locked = False
-            db.session.commit()
-
-        # create response
-        patch_info = Status200OkNoContentResults()
-        patch_info.details = "Project: '{0}' has been successfully updated".format(fab_project.name)
-        response = Status200OkNoContent()
-        response.results = [patch_info]
-        response.size = len(response.results)
-        response.status = 200
-        response.type = 'no_content'
-        return cors_200(response_body=response)
+        # resolve add/remove AT ADMISSION and run through the operations
+        # control plane (step 12d): the active-operation index replaces the
+        # legacy is_locked lock-wrap (423 on a concurrent mutation)
+        personnel = list(set(body.token_holders or []))
+        for p_uuid in personnel:
+            if not FabricPeople.query.filter_by(uuid=p_uuid).one_or_none():
+                return cors_404(details="No match for People with uuid = '{0}'".format(p_uuid))
+        if operation == 'batch':
+            p_orig = [str(p.uuid) for p in fab_project.token_holders]
+            p_add = array_difference(personnel, p_orig)
+            p_remove = array_difference(p_orig, personnel)
+        elif operation == 'add':
+            p_add, p_remove = personnel, []
+        elif operation == 'remove':
+            p_add, p_remove = [], personnel
+        else:
+            return cors_400(details="Projects PATCH: provide a valid operation (add|remove|batch)")
+        payload = {
+            'project_uuid': str(fab_project.uuid),
+            'project_name': fab_project.name,
+            'requested_by_uuid': str(api_user.uuid),
+            'add': p_add,
+            'remove': p_remove,
+        }
+        return run_project_mutation(OP_TOKEN_HOLDERS, str(fab_project.uuid), str(api_user.uuid), payload,
+                                    api_user=api_user)
 
     except Exception as exc:
         details = 'Oops! something went wrong with projects_uuid_token_holders_patch(): {0}'.format(exc)
@@ -1987,6 +2030,7 @@ def projects_uuid_token_holders_patch(operation: str = None, uuid: str = None,
         return cors_500(details=details)
 
 
+@login_or_token_required
 def projects_uuid_topics_patch(uuid: str,
                                body: ProjectsTopicsPatch = None) -> Status200OkNoContent:  # noqa: E501
     """
@@ -2013,6 +2057,10 @@ def projects_uuid_topics_patch(uuid: str,
         can_edit, message = project_is_editable_by_api_user(fab_project=fab_project, api_user=api_user)
         if not can_edit:
             return cors_403(details=message)
+        # step 13a: refuse local edits while an operation holds the project (423)
+        locked = project_locked_response(str(fab_project.uuid))
+        if locked is not None:
+            return locked
         # check for topics
         try:
             topics = [str(t.strip()) for t in body.topics]

@@ -2,13 +2,14 @@
 import os
 
 import connexion
+import yaml
 from connexion.exceptions import BadRequestProblem, Forbidden, Unauthorized, ValidationError
 from flask_migrate import Migrate
 
 from swagger_server import encoder
 from swagger_server.database.db import db
+from swagger_server.database.dsn import database_uri
 from swagger_server.response_code.cors_response import cors_400, cors_401, cors_403, problem_detail
-from swagger_server.response_code.task_monitor import run_ssh_key_expiry_if_due
 
 """
 ---------------------------------------------------------------------------------
@@ -24,6 +25,12 @@ from swagger_server.database.models.profiles import FabricProfilesPeople, Fabric
     ProfilesPersonalPages, ProfilesKeywords, ProfilesOtherIdentities, ProfilesReferences
 from swagger_server.database.models.projects import FabricProjects, ProjectsTags
 from swagger_server.database.models.storage import FabricStorage, StorageSites
+from swagger_server.database.models.tasks import TaskDefinition, TaskRun
+from swagger_server.database.models.service_tokens import ServiceToken
+from swagger_server.database.models.job_queue import JobQueue
+from swagger_server.database.models.worker_heartbeats import WorkerHeartbeat
+from swagger_server.database.models.events import DomainEvent, EmailOutbox, EmailTemplate
+from swagger_server.database.models.operations import FabricOperation
 from swagger_server.database.models.tasktracker import TaskTimeoutTracker
 from swagger_server.database.models.core_api_metrics import CoreApiMetrics
 from swagger_server.database.models.quotas import FabricQuotas
@@ -47,10 +54,35 @@ def flask_forbidden(exception):
     return cors_403(details='Forbidden to access this endpoint: {0}'.format(exception))
 
 
+def load_api_specification() -> dict:
+    """Load swagger.yaml with the per-operation ``security`` blocks removed.
+
+    The security/x-fabric-authz blocks are governance artifacts: auth_policy.yaml
+    documents the contract, the drift suite reconciles them against the ON-DISK
+    spec, and RUNTIME enforcement is the response_code decorators. They must not
+    reach Connexion 2.x, whose security layer would otherwise reject EVERY
+    request to a secured operation with 401 -- the schemes define no
+    x-apikeyInfoFunc/x-bearerInfoFunc (and cannot usefully do so: the vouch
+    cookie name is env-driven and may be split into VouchCookie_1/_2, which
+    Connexion's literal cookie lookup cannot reassemble). Revisit at the FastAPI
+    cutover, where auth dependencies become the spec-native gate.
+    """
+    spec_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'swagger', 'swagger.yaml')
+    with open(spec_path, 'r') as fh:
+        specification = yaml.safe_load(fh)
+    for path_item in (specification.get('paths') or {}).values():
+        if not isinstance(path_item, dict):
+            continue
+        for operation in path_item.values():
+            if isinstance(operation, dict):
+                operation.pop('security', None)
+    return specification
+
+
 def main():
     connex_app = connexion.App(__name__, specification_dir='./swagger/')
     connex_app.app.json_encoder = encoder.JSONEncoder
-    connex_app.add_api('swagger.yaml', arguments={'title': 'FABRIC Core API'}, pythonic_params=True)
+    connex_app.add_api(load_api_specification(), arguments={'title': 'FABRIC Core API'}, pythonic_params=True)
     connex_app.add_error_handler(BadRequestProblem, flask_bad_request)
     connex_app.add_error_handler(ValidationError, flask_bad_request)
     connex_app.add_error_handler(Unauthorized, flask_unauthorized)
@@ -58,13 +90,7 @@ def main():
 
     app = connex_app.app
 
-    app.config['SQLALCHEMY_DATABASE_URI'] = "postgresql://{0}:{1}@{2}:{3}/{4}".format(
-        os.getenv('POSTGRES_USER'),
-        os.getenv('POSTGRES_PASSWORD'),
-        os.getenv('POSTGRES_SERVER'),
-        os.getenv('POSTGRES_PORT'),
-        os.getenv('POSTGRES_DB')
-    )
+    app.config['SQLALCHEMY_DATABASE_URI'] = database_uri()
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
     app.config['PROPAGATE_EXCEPTIONS'] = True
 
@@ -83,41 +109,6 @@ app = main()
 @app.before_first_request
 def create_tables():
     db.create_all()
-
-
-def ske_cron_handler(signum=None):
-    """uWSGI cron entry point for the SSH key expiry notifications."""
-    try:
-        run_ssh_key_expiry_if_due(app)
-    except Exception as error:
-        app.logger.error('ssh_key_expiry: scheduled run failed: {0}'.format(error))
-
-
-# SSH key expiry notifications are scheduled by the uWSGI MASTER process and
-# dispatched to a live worker.
-#
-# The previous implementation started a threading.Thread inside whichever worker
-# served GET /start. uWSGI recycles workers at max-requests (see core-api.ini), so
-# that thread was destroyed along with its process -- silently, with no error and
-# no restart -- while the tracker row still read 'running', which made GET /start
-# refuse to start a replacement. Production lost the task within days of every
-# start, deploy or no deploy. The master is never recycled, so the schedule cannot
-# be lost, and there is nothing left to reset by hand after a redeploy.
-#
-# SKE_CRON_HOUR / SKE_CRON_MINUTE follow uWSGI cron semantics, where -1 is a
-# wildcard; the defaults fire once a day at 06:00 in the container's timezone.
-# Outside uWSGI (local `flask run`, unit tests) the import fails and no schedule
-# is registered.
-try:
-    from uwsgidecorators import cron as uwsgi_cron
-except ImportError:
-    pass
-else:
-    uwsgi_cron(
-        int(os.getenv('SKE_CRON_MINUTE', '0')),
-        int(os.getenv('SKE_CRON_HOUR', '6')),
-        -1, -1, -1
-    )(ske_cron_handler)
 
 
 if __name__ == '__main__':

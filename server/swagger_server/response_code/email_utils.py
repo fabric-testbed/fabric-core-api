@@ -1,21 +1,13 @@
-import os
-import smtplib
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+"""Legacy email template catalog (seed source only since step 10c).
 
-from swagger_server.api_logger import consoleLogger
-from swagger_server.database.models.people import FabricPeople
-from swagger_server.database.models.projects import FabricProjects
-from swagger_server.database.models.sshkeys import FabricSshKeys
-
-SMTP_CONFIG = {
-    'smtp_server': os.getenv('SMTP_SERVER'),
-    'smtp_port': os.getenv('SMTP_PORT'),
-    'smtp_user': os.getenv('SMTP_USER'),
-    'smtp_password': os.getenv('SMTP_PASSWORD'),
-    'from_email': os.getenv('SMTP_FROM_EMAIL'),
-    'reply_to_email': os.getenv('SMTP_REPLY_TO_EMAIL'),
-}
+Nothing sends mail from here any more: request-path producers stage domain
+events (events_utils.emit_project_email_event) and the worker's email_outbox
+task renders and delivers them (email_outbox_utils.send_rendered_email).
+EMAIL_TEMPLATES remains as the INSERT-if-missing seed source for the
+email_templates table (database/utils/init_email_templates.py) and as the
+byte-parity reference pinned by tests -- operators edit live template text
+via the email_templates table, not here.
+"""
 
 """
 Email Template
@@ -77,72 +69,3 @@ EMAIL_TEMPLATES = {
         'body': '{1} has alerted you to SSH key expiry in 1 day: {2}\r\n\r\nLog into portal to manage your SSH keys',
     },
 }
-
-
-def core_api_send_email(*, smtp_config: dict, to_email: str, subject: str, body: str):
-    """
-    Send Email to a user
-    :param smtp_config: SMTP config parameters
-    :param to_email:    User's email
-    :param subject:     Email subject
-    :param body         Email body
-
-    :@raise Exception in case of error
-    """
-    # Create the message container
-    msg = MIMEMultipart()
-    msg['From'] = smtp_config.get("from_email")
-    msg['To'] = to_email
-    msg['Subject'] = subject
-    msg.add_header('Reply-To', smtp_config.get("reply_to_email"))
-
-    # Attach the message body
-    msg.attach(MIMEText(body, 'plain'))
-
-    try:
-        # Establish an SMTP connection and send the email
-        server = smtplib.SMTP(smtp_config.get("smtp_server"), smtp_config.get("smtp_port"))
-        server.connect(smtp_config.get("smtp_server"), smtp_config.get("smtp_port"))
-        server.starttls()  # Upgrade to TLS
-        server.login(smtp_config.get("smtp_user"), smtp_config.get("smtp_password"))
-        server.sendmail(smtp_config.get("from_email"), to_email, msg.as_string())
-    except Exception as e:
-        consoleLogger.error('core_api_send_email', e)
-    finally:
-        server.quit()
-
-
-def send_fabric_email(email_type: str = None, *args, **kwargs):
-    email_type = email_type.lower() if email_type else None
-    if email_type not in EMAIL_TEMPLATES:
-        consoleLogger.error("Invalid email type - {0}".format(email_type))
-    else:
-        to_email = kwargs.get('to_email')
-        people_uuid = kwargs.get('people_uuid', None)
-        sshkey_uuid = kwargs.get('sshkey_uuid', None)
-        project_uuid = kwargs.get('project_uuid', None)
-        people_info = None
-        if people_uuid:
-            if people_uuid == os.getenv('SERVICE_ACCOUNT_UUID'):
-                people_info = 'FABRIC Service Account (' + os.getenv('SERVICE_ACCOUNT_UUID') + ')'
-            else:
-                people_info = FabricPeople.query.filter_by(uuid=people_uuid).first().display_name + ' ({})'.format(
-                    people_uuid)
-        sshkey_info = None
-        if sshkey_uuid:
-            sshkey = FabricSshKeys.query.filter_by(uuid=sshkey_uuid).first()
-            sshkey_info = str(sshkey.fabric_key_type.name) + ' key - ' + str(sshkey.comment) + ' ({})'.format(
-                sshkey_uuid)
-        project_info = None
-        if project_uuid:
-            project_info = FabricProjects.query.filter_by(uuid=project_uuid).first().name + ' ({})'.format(project_uuid)
-
-        subject = EMAIL_TEMPLATES[email_type]['subject'].format(project_info, people_info, sshkey_info)
-        body = EMAIL_TEMPLATES[email_type]['body'].format(project_info, people_info, sshkey_info)
-
-        try:
-            core_api_send_email(smtp_config=SMTP_CONFIG, to_email=to_email, subject=subject, body=body)
-            consoleLogger.info("Email type: {0}, sent to {1}".format(email_type, to_email))
-        except smtplib.SMTPAuthenticationError as e:
-            print(e.smtp_code)
-            print(e.smtp_error)

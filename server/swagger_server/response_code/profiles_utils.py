@@ -264,8 +264,15 @@ def update_profiles_projects_references(api_user: FabricPeople, fab_project: Fab
 
 
 def get_fabric_matrix(project_id: int):
-    fab_references = ProfilesReferences.query.filter(
-        ProfilesReferences.profiles_projects_id == project_id
+    # profiles_projects.id and projects.id are different id spaces; this used
+    # to compare the column against the PROJECT id directly, so it matched
+    # only where the two happened to coincide. Join through profiles_projects
+    # (unique on projects_id) so the caller can keep passing the project id.
+    fab_references = ProfilesReferences.query.join(
+        FabricProfilesProjects,
+        ProfilesReferences.profiles_projects_id == FabricProfilesProjects.id
+    ).filter(
+        FabricProfilesProjects.projects_id == project_id
     ).all()
     fab_matrix = None
     for ref in fab_references:

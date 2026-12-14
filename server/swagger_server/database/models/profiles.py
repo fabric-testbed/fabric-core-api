@@ -28,9 +28,11 @@ class FabricProfilesPeople(BaseMixin, TimestampMixin, db.Model):
     bio = db.Column(db.String(), nullable=True)
     cv = db.Column(db.String(), nullable=True)
     job = db.Column(db.String(), nullable=True)
-    other_identities = db.relationship('ProfilesOtherIdentities', backref='profiles_people', lazy=True)
+    other_identities = db.relationship('ProfilesOtherIdentities', backref='profiles_people', lazy=True,
+                                       order_by='ProfilesOtherIdentities.id')
     people_id = db.Column(db.Integer, db.ForeignKey('people.id'), nullable=False)
-    personal_pages = db.relationship('ProfilesPersonalPages', backref='profiles_people', lazy=True)
+    personal_pages = db.relationship('ProfilesPersonalPages', backref='profiles_people', lazy=True,
+                                     order_by='ProfilesPersonalPages.id')
     preferences = db.relationship('FabricPreferences', backref='profiles_people', lazy=True)
     pronouns = db.Column(db.String(), nullable=True)
     uuid = db.Column(db.String(), primary_key=False, nullable=False)
@@ -60,14 +62,16 @@ class FabricProfilesProjects(BaseMixin, TimestampMixin, db.Model):
 
     award_information = db.Column(db.String(), nullable=True)
     goals = db.Column(db.String(), nullable=True)
-    keywords = db.relationship('ProfilesKeywords', backref='profiles_projects', lazy=True)
+    keywords = db.relationship('ProfilesKeywords', backref='profiles_projects', lazy=True,
+                               order_by='ProfilesKeywords.id')
     # notebooks = db.relationship('Notebooks', secondary=notebooks, lazy='subquery',
     #                             backref=db.backref('profiles_projects', lazy=True))
     preferences = db.relationship('FabricPreferences', backref='profiles_projects', lazy=True)
     project_status = db.Column(db.String(), nullable=True)
     projects_id = db.Column(db.Integer, db.ForeignKey('projects.id'), nullable=False)
     purpose = db.Column(db.String(), nullable=True)
-    references = db.relationship('ProfilesReferences', backref='profiles_projects', lazy=True)
+    references = db.relationship('ProfilesReferences', backref='profiles_projects', lazy=True,
+                                 order_by='ProfilesReferences.id')
     uuid = db.Column(db.String(), primary_key=False, nullable=False)
 
 

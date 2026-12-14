@@ -158,7 +158,7 @@ Valid storage `site_list` sites:
 
 ## Authorization Bearer Token
 
-To enable programmatic Ansible interaction a Bearer token in the request header is allowed as a valid means of authorization. For example.
+To enable programmatic storage provisioning (the Ansible role `update_volume_listing`, run per ticket by an operator) a Bearer token in the request header is allowed as a valid means of authorization. For example.
 
 ```sh
 curl -X 'POST' ${API_URL}'/storage' \
@@ -174,3 +174,12 @@ The following endpoints accept Bearer Tokens:
 - GET `/storage/{uuid}`
 - PATCH `/storage/{uuid}`
 - DELETE `/storage/{uuid}`
+
+The provisioning credential is a `storage_operator` class token (W1b). It authorizes as the
+credential itself — it does not resolve to, or inherit the privileges of, any facility operator —
+and is granted exactly five operations: `people_get` (exact-match lookup only, used to resolve a
+requester's email to a uuid), `storage_get`, `storage_post`, `storage_uuid_patch`, and
+`storage_uuid_delete`. Allocations it creates are attributed to the token's own uuid rather than to
+a person; a token minted before managed tokens existed (the `ANSIBLE_AUTHORIZATION_TOKEN` env
+fallback) has no uuid to record, and its writes appear in the metrics log as
+`by tok:env-storage-operator`.

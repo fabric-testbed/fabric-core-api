@@ -1,36 +1,45 @@
 import base64
 import gzip
-import json
 import logging
 import os
-from datetime import datetime, timezone
 from enum import Enum
 
 import jwt
-import requests
-from comanage_api import ComanageApi
-from flask import request
+from flask import g, request
 
-from swagger_server.database.db import db
-from swagger_server.database.models.people import FabricPeople, FabricRoles
-from swagger_server.database.models.tasktracker import TaskTimeoutTracker
-
-api = ComanageApi(
-    co_api_url=os.getenv('COMANAGE_API_URL'),
-    co_api_user=os.getenv('COMANAGE_API_USER'),
-    co_api_pass=os.getenv('COMANAGE_API_PASS'),
-    co_api_org_id=os.getenv('COMANAGE_API_CO_ID'),
-    co_api_org_name=os.getenv('COMANAGE_API_CO_NAME'),
-    co_ssh_key_authenticator_id=os.getenv('COMANAGE_API_SSH_KEY_AUTHENTICATOR_ID')
+from swagger_server.response_code.auth_cache_utils import get_cached_public_signing_key
+from swagger_server.response_code.static_tokens import (
+    audit_static_token,
+    managed_token_operation_allowed,
+    record_managed_token_use,
+    resolve_static_token,
 )
 
 
 class IdSourceEnum(Enum):
-    ANSIBLE = 'token-ansible'
     COOKIE = 'cookie-vouch-proxy'
     READONLY = 'token-readonly'
     SERVICES = 'token-services'
+    STORAGE_OPERATOR = 'token-storage-operator'
     USER = 'token-user'
+
+
+def _empty_claims() -> dict:
+    return {
+        'aud': None,
+        'email': None,
+        'family_name': None,
+        'given_name': None,
+        'iss': None,
+        'name': None,
+        'source': None,
+        'sub': None
+    }
+
+
+def use_vouch_cookie_claims_for_request() -> None:
+    """Pin identity resolution to the signed cookie for a cookie-only route."""
+    g.fabric_auth_cookie_only = True
 
 
 def vouch_get_custom_claims() -> dict:
@@ -48,7 +57,7 @@ def vouch_get_custom_claims() -> dict:
     - token_id - an identifier for the returned id_token
     """
     try:
-        token = request.headers.get('Authorization', None)
+        token = None if getattr(g, 'fabric_auth_cookie_only', False) else request.headers.get('Authorization', None)
         if token:
             claims = token_get_custom_claims(token=token.replace('Bearer ', ''))
         else:
@@ -71,16 +80,7 @@ def vouch_get_custom_claims() -> dict:
             claims.update(source=IdSourceEnum.COOKIE.value)
     except Exception as exc:
         logging.warning("Missing cookie: {0} - {1}".format(os.getenv('VOUCH_COOKIE_NAME'), exc))
-        claims = {
-            'aud': None,
-            'email': None,
-            'family_name': None,
-            'given_name': None,
-            'iss': None,
-            'name': None,
-            'source': None,
-            'sub': None
-        }
+        claims = _empty_claims()
     return claims
 
 
@@ -91,7 +91,7 @@ def token_get_custom_claims(token: str) -> dict:
     Claims sources
     - token-user
     - token-services
-    - token-ansible
+    - token-storage-operator
 
     CM token claims
     {
@@ -124,23 +124,40 @@ def token_get_custom_claims(token: str) -> dict:
         'sub': 'http://cilogon.org/serverA/users/2911496'
     }
     """
-    s = requests.Session()
     try:
-        # Static service tokens match only when the corresponding env var is
-        # actually configured. Without the truthiness guard an unset var makes
-        # os.getenv(...) None, and a caller sending the literal token 'None'
-        # would match -- in the ansible branch, promoted to a real facility
-        # operator. Never match an unset or blank static token.
-        ansible_token = os.getenv('ANSIBLE_AUTHORIZATION_TOKEN')
-        readonly_token = os.getenv('READONLY_AUTHORIZATION_TOKEN')
-        services_token = os.getenv('SERVICES_AUTHORIZATION_TOKEN')
-        # account for Ansible script which uses a static token for now
-        if ansible_token and token == ansible_token:
-            # print('ANSIBLE AUTHORIZATION TOKEN')
-            claims = first_valid_facility_operator()
-        # account for read-only integrations which use a static token for now
-        elif readonly_token and token == readonly_token:
-            # print('SERVICES AUTHORIZATION TOKEN')
+        token_class, managed_record = resolve_static_token(token)
+        managed_uuid = managed_record.uuid if managed_record else None
+        if managed_record is not None:
+            if not managed_token_operation_allowed(managed_record):
+                return _empty_claims()
+            record_managed_token_use(managed_record)
+        # the credential itself is the actor for every service-token class:
+        # remember which managed record authenticated the request so write
+        # handlers can attribute the row to a token instead of a person (W1b).
+        # Claim resolution must not start depending on an app context -- outside
+        # one there is simply nothing to attribute to.
+        try:
+            g.fabric_service_token_uuid = str(managed_uuid) if managed_uuid else None
+        except RuntimeError:
+            pass
+        if token_class == 'storage_operator':
+            audit_static_token(token_class, token_uuid=managed_uuid)
+            # W1b: synthetic claims, never a borrowed human identity. 'sub' is
+            # None, so the token resolves to an empty FabricPeople and each of
+            # its five granted operations must authorize it explicitly by
+            # id_source -- exactly how 'services' and 'readonly' already work.
+            claims = {
+                'aud': 'FABRIC',
+                'email': None,
+                'family_name': 'Operator',
+                'given_name': 'STORAGE',
+                'iss': 'core-api',
+                'name': 'FABRIC Storage Operator',
+                'source': IdSourceEnum.STORAGE_OPERATOR.value,
+                'sub': None
+            }
+        elif token_class == 'readonly':
+            audit_static_token(token_class, token_uuid=managed_uuid)
             claims = {
                 'aud': 'FABRIC',
                 'email': None,
@@ -151,9 +168,8 @@ def token_get_custom_claims(token: str) -> dict:
                 'source': IdSourceEnum.READONLY.value,
                 'sub': None
             }
-        # account for CF Services which uses a static token for now
-        elif services_token and token == services_token:
-            # print('SERVICES AUTHORIZATION TOKEN')
+        elif token_class == 'services':
+            audit_static_token(token_class, token_uuid=managed_uuid)
             claims = {
                 'aud': 'FABRIC',
                 'email': None,
@@ -166,17 +182,9 @@ def token_get_custom_claims(token: str) -> dict:
             }
         # process normal user tokens
         else:
-            psk = TaskTimeoutTracker.query.filter_by(name=os.getenv('PSK_NAME')).one_or_none()
-            if not psk.timed_out():
-                public_signing_key = jwt.PyJWK(json.loads(psk.value)).key
-            else:
-                api_call = s.get(url=os.getenv('FABRIC_CREDENTIAL_MANAGER') + '/credmgr/certs')
-                jwks = api_call.json().get('keys')[0]
-                public_signing_key = jwt.PyJWK(jwks).key
-                psk.value = json.dumps(jwks)
-                psk.last_updated = datetime.now(timezone.utc)
-                db.session.commit()
-            # print('USER AUTHORIZATION TOKEN')
+            # worker-owned PSK cache read (step 9c) - raises when no usable
+            # stored key exists, landing in the except below (empty claims)
+            public_signing_key = get_cached_public_signing_key()
             token_json = jwt.decode(
                 jwt=token,
                 key=public_signing_key,
@@ -195,46 +203,14 @@ def token_get_custom_claims(token: str) -> dict:
             }
     except Exception as exc:
         print(exc)
-        claims = {
-            'aud': None,
-            'email': None,
-            'family_name': None,
-            'given_name': None,
-            'iss': None,
-            'name': None,
-            'source': None,
-            'sub': None
-        }
-    s.close()
+        claims = _empty_claims()
     return claims
 
 
-def first_valid_facility_operator() -> dict:
+def service_token_actor_uuid() -> str | None:
+    """UUID of the managed service token that authenticated this request.
+
+    None for a request authenticated by the env bootstrap token (no managed
+    record exists to attribute to) or by a human credential.
     """
-    Returns the first valid facility operator registered within the system
-    """
-    # get list of facility-operator ids
-    fac_op_ids = [(r.people_id, r.co_person_role_id) for r in
-                  FabricRoles.query.filter_by(name=os.getenv('COU_NAME_FACILITY_OPERATORS'))]
-    # check to make sure the id is still a valid facility operator
-    api_user = FabricPeople()
-    for fac_op_id in fac_op_ids:
-        co_role = api.coperson_roles_view_one(coperson_role_id=fac_op_id[1]).get('CoPersonRoles', [])[0]
-        api_user = FabricPeople.query.filter_by(id=fac_op_id[0]).one_or_none()
-        if api_user and co_role.get('Status').casefold() == 'active' and co_role.get('Deleted') is False:
-            # an active facility operator has been found
-            break
-        else:
-            api_user = FabricPeople()
-    # return first valid facility operator in claims format
-    claims = {
-        'aud': None,
-        'email': api_user.oidc_claim_email,
-        'family_name': api_user.oidc_claim_family_name,
-        'given_name': api_user.oidc_claim_given_name,
-        'iss': None,
-        'name': api_user.oidc_claim_name,
-        'source': IdSourceEnum.ANSIBLE.value,
-        'sub': api_user.oidc_claim_sub
-    }
-    return claims
+    return getattr(g, 'fabric_service_token_uuid', None)

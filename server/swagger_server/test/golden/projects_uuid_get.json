@@ -1,0 +1,18 @@
+{
+  "body": "{\n  \"results\": [\n    {\n      \"active\": true,\n      \"communities\": [\n        \"Research\",\n        \"Education\"\n      ],\n      \"description\": \"Fully-populated public project for the step-14b spike\",\n      \"fabric_matrix\": {\n        \"description\": \"fabric-matrix\",\n        \"url\": \"https://example.org/correct-profile-matrix\"\n      },\n      \"is_locked\": false,\n      \"is_public\": true,\n      \"name\": \"Pilot Project One\",\n      \"project_funding\": [\n        {\n          \"agency\": \"NSF\",\n          \"award_amount\": \"100000\",\n          \"award_number\": \"ABC-123\",\n          \"directorate\": \"CISE\"\n        },\n        {\n          \"agency\": \"Other\",\n          \"agency_other\": \"Example Agency\"\n        }\n      ],\n      \"project_type\": \"research\",\n      \"review_required\": false,\n      \"uuid\": \"e0000000-0000-4000-8000-0000000000a1\"\n    }\n  ],\n  \"size\": 1,\n  \"status\": 200,\n  \"type\": \"projects.details\"\n}",
+  "dataset": "step17f2-quotas-fixture-v8",
+  "headers": {
+    "access-control-allow-credentials": "true",
+    "access-control-allow-headers": "DNT, User-Agent, X-Requested-With, If-Modified-Since, Cache-Control, Content-Type, Range, Authorization, Idempotency-Key, Prefer",
+    "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "access-control-allow-origin": "https://127.0.0.1:8443",
+    "access-control-expose-headers": "Content-Length, Content-Range, X-Error, Location",
+    "content-type": "application/json",
+    "vary": "Origin"
+  },
+  "indent": "0",
+  "operationId": "projects_uuid_get",
+  "path": "/projects/e0000000-0000-4000-8000-0000000000a1",
+  "raw_body": "{\"results\": [{\"active\": true, \"communities\": [\"Research\", \"Education\"], \"description\": \"Fully-populated public project for the step-14b spike\", \"fabric_matrix\": {\"description\": \"fabric-matrix\", \"url\": \"https://example.org/correct-profile-matrix\"}, \"is_locked\": false, \"is_public\": true, \"name\": \"Pilot Project One\", \"project_funding\": [{\"agency\": \"NSF\", \"award_amount\": \"100000\", \"award_number\": \"ABC-123\", \"directorate\": \"CISE\"}, {\"agency\": \"Other\", \"agency_other\": \"Example Agency\"}], \"project_type\": \"research\", \"review_required\": false, \"uuid\": \"e0000000-0000-4000-8000-0000000000a1\"}], \"size\": 1, \"status\": 200, \"type\": \"projects.details\"}",
+  "status_code": 200
+}

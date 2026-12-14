@@ -7,6 +7,7 @@ from swagger_server.api_logger import consoleLogger, metricsLogger
 from swagger_server.database.db import db
 from swagger_server.database.models.core_api_metrics import EnumEvents, EnumEventTypes
 from swagger_server.database.models.people import FabricGroups, FabricPeople, FabricRoles
+from swagger_server.database.models.preferences import FabricPreferences
 from swagger_server.database.models.projects import EnumProjectTypes, FabricProjects, ProjectsCommunities, \
     ProjectsFunding, ProjectsTags, ProjectsTopics
 from swagger_server.database.models.quotas import EnumResourceTypes, EnumResourceUnits, FabricQuotas
@@ -18,7 +19,7 @@ from swagger_server.models.storage_one import StorageOne
 from swagger_server.response_code.comanage_utils import create_comanage_group, create_comanage_role, \
     delete_comanage_role
 from swagger_server.response_code.core_api_utils import add_core_api_event
-from swagger_server.response_code.email_utils import send_fabric_email
+from swagger_server.response_code.events_utils import emit_project_email_event
 from swagger_server.response_code.preferences_utils import create_projects_preferences
 from swagger_server.response_code.profiles_utils import create_profile_projects
 from swagger_server.response_code.response_utils import array_difference
@@ -40,166 +41,6 @@ def project_type_requires_facility_operator(project_type: str) -> bool:
 def project_funding_to_array(n):
     return [{'agency': x.agency, 'agency_other': x.agency_other, 'award_amount': x.award_amount,
              'award_number': x.award_number, 'directorate': x.directorate} for x in n]
-
-
-def create_fabric_project_from_api(body: ProjectsPost, project_creator: FabricPeople) -> FabricProjects:
-    """
-    FabricProject object
-    - active - project status
-    - communities - array of community strings
-    - created - timestamp created (TimestampMixin)
-    - created_by_uuid - uuid of person created_by (TrackingMixin)
-    - description - project description
-    - expires_on - project expiry date - petition to add extension
-    - facility - project facility (default = FABRIC)
-    - id - primary key (BaseMixin)
-    - is_locked - lock project from PUT/PATCH while being updated (default: False)
-    - is_public - show/hide project in all public interfaces (default: True)
-    - modified - timestamp modified (TimestampMixin)
-    - modified_by_uuid - uuid of person modified_by (TrackingMixin)
-    - name - project name
-    - preferences - array of preference booleans
-    - profile - foreignkey link to profile_projects
-    - project_creators - one-to-many people (initially one person)
-    - project_lead - lead project member - initial project owner
-    - project_members - one-to-many people
-    - project_owners - one-to-many people
-    - projects_storage - one-to-many storage
-    - project_topics - array of topics as string
-    - project_type - project type as string from EnumProjectTypes
-    - retired_date - timestamp retired
-    - review_required - boolean
-    - tags - array of tag strings
-    - token_holders - one-to-many people
-    - uuid - unique universal identifier
-
-    {
-        "description": "string",
-        "is_public": true,
-        "name": "string",
-        "project_lead": "string",
-        "project_type": "research"
-    }
-    """
-    # create Project
-    now = datetime.now(timezone.utc)
-    project_lead = FabricPeople.query.filter_by(uuid=body.project_lead).first()
-    fab_project = FabricProjects()
-    fab_project.active = False
-    fab_project.created = now
-    fab_project.created_by_uuid = str(project_creator.uuid)
-    fab_project.description = body.description
-    fab_project.expires_on = now + timedelta(days=float(os.getenv('PROJECTS_RENEWAL_PERIOD_IN_DAYS')))
-    fab_project.facility = os.getenv('CORE_API_DEFAULT_FACILITY')
-    fab_project.is_locked = False
-    fab_project.is_public = body.is_public
-    fab_project.project_lead = project_lead
-    fab_project.modified = now
-    fab_project.modified_by_uuid = str(project_creator.uuid)
-    fab_project.name = body.name
-    fab_project.project_type = EnumProjectTypes[body.project_type]
-    fab_project.retired_date = None
-    fab_project.review_required = True
-    fab_project.uuid = uuid4()
-    db.session.add(fab_project)
-    db.session.commit()
-    # create COU groups
-    # project creators - decoupled from COmanage in v1.10.0
-    # creator membership tracked via projects_creators junction table only
-    # COU project members
-    fab_project.co_cou_id_pm = create_comanage_group(
-        name=str(fab_project.uuid) + '-pm', description=fab_project.name,
-        parent_cou_id=int(os.getenv('COU_ID_PROJECTS')))
-    # COU project creators
-    fab_project.co_cou_id_po = create_comanage_group(
-        name=str(fab_project.uuid) + '-po', description=fab_project.name,
-        parent_cou_id=int(os.getenv('COU_ID_PROJECTS')))
-    # COU project token holders
-    fab_project.co_cou_id_tk = create_comanage_group(
-        name=str(fab_project.uuid) + '-tk', description=fab_project.name,
-        parent_cou_id=int(os.getenv('COU_ID_PROJECTS')))
-    db.session.commit()
-    # create preferences
-    create_projects_preferences(fab_project=fab_project)
-    # create profile
-    create_profile_projects(fab_project=fab_project)
-    # add project_creators
-    update_projects_personnel(api_user=project_creator, fab_project=fab_project,
-                              personnel=[fab_project.created_by_uuid],
-                              personnel_type='creators', operation="add")
-    # send email - project_create
-    to_email = project_creator.preferred_email
-    email_type = 'project_create'
-    people_uuid = os.getenv('SERVICE_ACCOUNT_UUID')
-    project_uuid = str(fab_project.uuid)
-    send_fabric_email(
-        email_type=email_type,
-        to_email=to_email,
-        project_uuid=project_uuid,
-        people_uuid=people_uuid
-    )
-    # add project_owners
-    update_projects_personnel(api_user=project_creator, fab_project=fab_project,
-                              personnel=[fab_project.project_lead.uuid],
-                              personnel_type='owners', operation="add")
-    db.session.commit()
-    # send email - project_add_lead
-    to_email = fab_project.project_lead.preferred_email
-    email_type = 'project_add_lead'
-    people_uuid = os.getenv('SERVICE_ACCOUNT_UUID')
-    project_uuid = str(fab_project.uuid)
-    send_fabric_email(
-        email_type=email_type,
-        to_email=to_email,
-        project_uuid=project_uuid,
-        people_uuid=people_uuid
-    )
-    # set project_lead_approved status if not already set to true
-    project_lead.project_lead_approved = True
-    db.session.commit()
-    # metrics log - Project was created:
-    # 2022-09-06 19:45:56,022 Project event prj:dead-beef-dead-beef create by usr:dead-beef-dead-beef
-    log_msg = 'Project event prj:{0} create by usr:{1}'.format(str(fab_project.uuid), str(project_creator.uuid))
-    metricsLogger.info(log_msg)
-    # add Slice.Multisite tag
-    tags_add = ['Slice.Multisite']
-    for tag in tags_add:
-        fab_tag = ProjectsTags.query.filter(
-            ProjectsTags.projects_id == fab_project.id, ProjectsTags.tag == tag).one_or_none()
-        if not fab_tag:
-            fab_tag = ProjectsTags()
-            fab_tag.projects_id = fab_project.id
-            fab_tag.tag = tag
-            fab_project.tags.append(fab_tag)
-            db.session.commit()
-            # metrics log - Project tag added:
-            # 2022-09-06 19:45:56,022 Project event prj:dead-beef-dead-beef modify-add tag Net.Peering by usr:fead-beaf-fead-beaf
-            log_msg = 'Project event prj:{0} modify-add tag \'{1}\' by usr:{2}'.format(str(fab_project.uuid), tag,
-                                                                                       str(project_creator.uuid))
-            metricsLogger.info(log_msg)
-    # add quota placeholders
-    resource_types = [r.name for r in EnumResourceTypes]
-    for rt in resource_types:
-        # create Quota
-        fab_quota = FabricQuotas()
-        fab_quota.created_at = now
-        fab_quota.project_uuid = fab_project.uuid
-        fab_quota.quota_limit = 0.0
-        fab_quota.quota_used = 0.0
-        fab_quota.resource_type = rt
-        fab_quota.resource_unit = EnumResourceUnits.hours.name
-        fab_quota.updated_at = now
-        fab_quota.uuid = str(uuid4())
-        try:
-            db.session.add(fab_quota)
-            db.session.commit()
-        except Exception as exc:
-            db.session.rollback()
-            details = 'Oops! something went wrong with create_fabric_project_from_api() / Quota: {0}'.format(
-                exc)
-            consoleLogger.error(details)
-
-    return fab_project
 
 
 def create_fabric_project_from_uuid(uuid: str) -> FabricProjects:
@@ -350,9 +191,19 @@ def get_projects_personnel(fab_project: FabricProjects = None, personnel_type: s
     elif personnel_type == 'lead':
         personnel = [fab_project.project_lead]
     personnel_data = []
+    # W9: one IN query for every listed person's preferences. FabricPeople.preferences
+    # is lazy='select', so reading p.preferences inside the loop issued one SELECT per
+    # listed person - the O(members) growth the step-14b spike measured (+20 queries for
+    # +20 listed members). The relationship is keyed on preferences.people_id, so
+    # filtering that column by the same id set returns exactly the same rows.
+    prefs_by_person = {}
+    people_ids = [p.id for p in personnel]
+    if people_ids:
+        for pref in FabricPreferences.query.filter(FabricPreferences.people_id.in_(people_ids)).all():
+            prefs_by_person.setdefault(pref.people_id, {})[pref.key] = pref.value
     for p in personnel:
         # get preferences (show_email)
-        prefs = {pref.key: pref.value for pref in p.preferences}
+        prefs = prefs_by_person.get(p.id, {})
         # set person attributes
         person = Person()
         person.email = p.preferred_email if prefs.get('show_email') else None
@@ -413,7 +264,8 @@ def get_projects_storage(fab_project: FabricProjects = None) -> [StorageOne]:
 
 def update_projects_personnel(api_user: FabricPeople = None, fab_project: FabricProjects = None,
                               personnel: [FabricPeople] = None,
-                              personnel_type: str = None, operation: str = None) -> None:
+                              personnel_type: str = None, operation: str = None,
+                              emit_project_add_lead: bool = False) -> None:
     # get list of token holders to add/batch/remove
     personnel = list(set(personnel))
     # get FabricGroup information
@@ -431,7 +283,8 @@ def update_projects_personnel(api_user: FabricPeople = None, fab_project: Fabric
     if operation == 'add':
         if fab_group or personnel_type == 'creators':
             # add project creators / members / owners
-            add_project_personnel(api_user, fab_project, fab_group, personnel, personnel_type)
+            add_project_personnel(api_user, fab_project, fab_group, personnel, personnel_type,
+                                  emit_project_add_lead=emit_project_add_lead)
     # batch
     elif operation == 'batch':
         # get p_orig information
@@ -460,13 +313,17 @@ def update_projects_personnel(api_user: FabricPeople = None, fab_project: Fabric
 
 
 def add_project_personnel(api_user: FabricPeople, fab_project: FabricProjects, fab_group: FabricGroups,
-                          personnel: [str], personnel_type: str = None):
+                          personnel: [str], personnel_type: str = None,
+                          emit_project_add_lead: bool = False):
     # add personnel
     for uuid in personnel:
         p = FabricPeople.query.filter_by(uuid=uuid).one_or_none()
         if personnel_type == 'creators' and not p.is_project_creator(project_uuid=fab_project.uuid):
             # creators decoupled from COmanage in v1.10.0 — junction table only
             fab_project.project_creators.append(p)
+            # stage email event - project_add_creator
+            emit_project_email_event(event_type='project_add_creator', fab_project=fab_project,
+                                     recipient=p, actor=api_user)
             db.session.commit()
             p_added = True
             # add event project_add_creator
@@ -478,21 +335,12 @@ def add_project_personnel(api_user: FabricPeople, fab_project: FabricProjects, f
                                project_is_public=fab_project.is_public,
                                project_uuid=fab_project.uuid
                                )
-            # TODO: notification email project_add_creator
-            # send email - project_add_creator
-            to_email = p.preferred_email
-            email_type = 'project_add_creator'
-            people_uuid = str(api_user.uuid)
-            project_uuid = str(fab_project.uuid)
-            send_fabric_email(
-                email_type=email_type,
-                to_email=to_email,
-                project_uuid=project_uuid,
-                people_uuid=people_uuid
-            )
         elif personnel_type == 'members' and not p.is_project_member(project_uuid=fab_project.uuid):
             create_comanage_role(fab_person=p, fab_group=fab_group)
             fab_project.project_members.append(p)
+            # stage email event - project_add_member
+            emit_project_email_event(event_type='project_add_member', fab_project=fab_project,
+                                     recipient=p, actor=api_user)
             db.session.commit()
             p_added = True
             # add event project_add_member
@@ -504,21 +352,16 @@ def add_project_personnel(api_user: FabricPeople, fab_project: FabricProjects, f
                                project_is_public=fab_project.is_public,
                                project_uuid=fab_project.uuid
                                )
-            # TODO: notification email project_add_member
-            # send email - project_add_member
-            to_email = p.preferred_email
-            email_type = 'project_add_member'
-            people_uuid = str(api_user.uuid)
-            project_uuid = str(fab_project.uuid)
-            send_fabric_email(
-                email_type=email_type,
-                to_email=to_email,
-                project_uuid=project_uuid,
-                people_uuid=people_uuid
-            )
         elif personnel_type == 'owners' and not p.is_project_owner(project_uuid=fab_project.uuid):
             create_comanage_role(fab_person=p, fab_group=fab_group)
             fab_project.project_owners.append(p)
+            # stage email event - project_add_owner
+            emit_project_email_event(event_type='project_add_owner', fab_project=fab_project,
+                                     recipient=p, actor=api_user)
+            if emit_project_add_lead and str(p.uuid) == str(fab_project.project_lead.uuid):
+                # stage email event - project_add_lead
+                emit_project_email_event(event_type='project_add_lead', fab_project=fab_project,
+                                         recipient=p)
             db.session.commit()
             p_added = True
             # add event project_add_owner
@@ -530,18 +373,6 @@ def add_project_personnel(api_user: FabricPeople, fab_project: FabricProjects, f
                                project_is_public=fab_project.is_public,
                                project_uuid=fab_project.uuid
                                )
-            # TODO: notification email project_add_owner
-            # send email - project_add_owner
-            to_email = p.preferred_email
-            email_type = 'project_add_owner'
-            people_uuid = str(api_user.uuid)
-            project_uuid = str(fab_project.uuid)
-            send_fabric_email(
-                email_type=email_type,
-                to_email=to_email,
-                project_uuid=project_uuid,
-                people_uuid=people_uuid
-            )
         else:
             consoleLogger.warning(
                 'AddProjectPersonnel: unable to add usr: {0} to project: {1} as creator/member/owner'.format(p.uuid,
@@ -573,6 +404,9 @@ def remove_project_personnel(api_user: FabricPeople, fab_project: FabricProjects
             ).one_or_none()
         if personnel_type == 'creators' and p.is_project_creator(project_uuid=fab_project.uuid):
             fab_project.project_creators.remove(p)
+            # stage email event - project_remove_creator
+            emit_project_email_event(event_type='project_remove_creator', fab_project=fab_project,
+                                     recipient=p, actor=api_user)
             db.session.commit()
             p_removed = True
             # add event project_remove_creator
@@ -584,21 +418,12 @@ def remove_project_personnel(api_user: FabricPeople, fab_project: FabricProjects
                                project_is_public=fab_project.is_public,
                                project_uuid=fab_project.uuid
                                )
-            # TODO: notification email project_remove_creator
-            # send email - project_remove_creator
-            to_email = p.preferred_email
-            email_type = 'project_remove_creator'
-            people_uuid = str(api_user.uuid)
-            project_uuid = str(fab_project.uuid)
-            send_fabric_email(
-                email_type=email_type,
-                to_email=to_email,
-                project_uuid=project_uuid,
-                people_uuid=people_uuid
-            )
         elif personnel_type == 'members' and p.is_project_member(project_uuid=fab_project.uuid):
             fab_project.project_members.remove(p)
             delete_comanage_role(co_person_role_id=co_person_role.co_person_role_id)
+            # stage email event - project_remove_member
+            emit_project_email_event(event_type='project_remove_member', fab_project=fab_project,
+                                     recipient=p, actor=api_user)
             db.session.commit()
             p_removed = True
             # add event project_remove_member
@@ -610,21 +435,12 @@ def remove_project_personnel(api_user: FabricPeople, fab_project: FabricProjects
                                project_is_public=fab_project.is_public,
                                project_uuid=fab_project.uuid
                                )
-            # TODO: notification email project_remove_member
-            # send email - project_remove_member
-            to_email = p.preferred_email
-            email_type = 'project_remove_member'
-            people_uuid = str(api_user.uuid)
-            project_uuid = str(fab_project.uuid)
-            send_fabric_email(
-                email_type=email_type,
-                to_email=to_email,
-                project_uuid=project_uuid,
-                people_uuid=people_uuid
-            )
         elif personnel_type == 'owners' and p.is_project_owner(project_uuid=fab_project.uuid):
             fab_project.project_owners.remove(p)
             delete_comanage_role(co_person_role_id=co_person_role.co_person_role_id)
+            # stage email event - project_remove_owner
+            emit_project_email_event(event_type='project_remove_owner', fab_project=fab_project,
+                                     recipient=p, actor=api_user)
             db.session.commit()
             p_removed = True
             # add event project_remove_owner
@@ -636,18 +452,6 @@ def remove_project_personnel(api_user: FabricPeople, fab_project: FabricProjects
                                project_is_public=fab_project.is_public,
                                project_uuid=fab_project.uuid
                                )
-            # TODO: notification email project_remove_owner
-            # send email - project_remove_owner
-            to_email = p.preferred_email
-            email_type = 'project_remove_owner'
-            people_uuid = str(api_user.uuid)
-            project_uuid = str(fab_project.uuid)
-            send_fabric_email(
-                email_type=email_type,
-                to_email=to_email,
-                project_uuid=project_uuid,
-                people_uuid=people_uuid
-            )
         else:
             consoleLogger.warning(
                 'RemoveProjectPersonnel: unable to remove usr: {0} from project: {1} as creator/member/owner'.format(
@@ -882,6 +686,9 @@ def add_project_token_holders(api_user: FabricPeople, fab_project: FabricProject
             project_uuid=fab_project.uuid) or p.is_project_owner(project_uuid=fab_project.uuid)):
             create_comanage_role(fab_person=p, fab_group=fab_group)
             fab_project.token_holders.append(p)
+            # stage email event - project_add_tokenholder
+            emit_project_email_event(event_type='project_add_tokenholder', fab_project=fab_project,
+                                     recipient=p, actor=api_user)
             db.session.commit()
             # add event project_add_tokenholder
             add_core_api_event(event=EnumEvents.project_add_tokenholder.name,
@@ -892,18 +699,6 @@ def add_project_token_holders(api_user: FabricPeople, fab_project: FabricProject
                                project_is_public=fab_project.is_public,
                                project_uuid=fab_project.uuid
                                )
-            # TODO: notification email project_add_tokenholder
-            # send email - project_add_tokenholder
-            to_email = p.preferred_email
-            email_type = 'project_add_tokenholder'
-            people_uuid = str(api_user.uuid)
-            project_uuid = str(fab_project.uuid)
-            send_fabric_email(
-                email_type=email_type,
-                to_email=to_email,
-                project_uuid=project_uuid,
-                people_uuid=people_uuid
-            )
             # metrics log - Project token-holder added:
             # 2022-09-06 19:45:56,022 Project event prj:dead-beef-dead-beef modify-add token-holder usr:deaf-bead-deaf-bead: by usr:fead-beaf-fead-beaf
             log_msg = 'Project event prj:{0} modify-add token-holder usr:{1} by usr:{2}'.format(
@@ -918,8 +713,9 @@ def add_project_token_holders(api_user: FabricPeople, fab_project: FabricProject
 
 
 def remove_project_token_holders(api_user: FabricPeople, fab_project: FabricProjects, fab_group: FabricGroups,
-                                 token_holders: [str]):
+                                 token_holders: [str]) -> bool:
     # remove token-holders
+    success = True
     for uuid in token_holders:
         p = FabricPeople.query.filter_by(uuid=uuid).one_or_none()
         if p.is_token_holder(project_uuid=fab_project.uuid):
@@ -930,8 +726,17 @@ def remove_project_token_holders(api_user: FabricPeople, fab_project: FabricProj
                 FabricRoles.people_id == p.id
             ).one_or_none()
             if co_person_role:
-                fab_project.token_holders.remove(p)
-                delete_comanage_role(co_person_role_id=co_person_role.co_person_role_id)
+                if not delete_comanage_role(co_person_role_id=co_person_role.co_person_role_id):
+                    consoleLogger.error(
+                        'RemoveTokenHolder: unable to remove usr: {0} from project: {1} as a token holder'.format(
+                            p.uuid, fab_project.uuid))
+                    success = False
+                    continue
+                if p in fab_project.token_holders:
+                    fab_project.token_holders.remove(p)
+                # stage email event - project_remove_tokenholder
+                emit_project_email_event(event_type='project_remove_tokenholder', fab_project=fab_project,
+                                         recipient=p, actor=api_user)
                 db.session.commit()
                 # add event project_remove_tokenholder
                 add_core_api_event(event=EnumEvents.project_remove_tokenholder.name,
@@ -942,18 +747,6 @@ def remove_project_token_holders(api_user: FabricPeople, fab_project: FabricProj
                                    project_is_public=fab_project.is_public,
                                    project_uuid=fab_project.uuid
                                    )
-                # TODO: notification email project_remove_tokenholder
-                # send email - project_remove_tokenholder
-                to_email = p.preferred_email
-                email_type = 'project_remove_tokenholder'
-                people_uuid = str(api_user.uuid)
-                project_uuid = str(fab_project.uuid)
-                send_fabric_email(
-                    email_type=email_type,
-                    to_email=to_email,
-                    project_uuid=project_uuid,
-                    people_uuid=people_uuid
-                )
                 # metrics log - Project token-holder removed:
                 # 2022-09-06 19:45:56,022 Project event prj:dead-beef-dead-beef modify-remove token-holder usr:deaf-bead-deaf-bead: by usr:fead-beaf-fead-beaf
                 log_msg = 'Project event prj:{0} modify-remove token-holder usr:{1} by usr:{2}'.format(
@@ -961,6 +754,7 @@ def remove_project_token_holders(api_user: FabricPeople, fab_project: FabricProj
                     str(p.uuid),
                     str(api_user.uuid))
                 metricsLogger.info(log_msg)
+    return success
 
 
 def projects_set_active(fab_project: FabricProjects):

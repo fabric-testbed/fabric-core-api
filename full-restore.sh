@@ -332,6 +332,28 @@ if [[ "${SKIP_DB}" == "false" ]]; then
         fi
     fi
 
+    clear_ephemeral_worker_heartbeats() {
+        # Backups made before W5a's exclusion may still contain runtime rows.
+        # Clear them after every full restore so a source worker can never be
+        # reported as alive in the restored environment. Keep the table/schema.
+        local clear_sql
+        clear_sql='DO $$ BEGIN IF to_regclass('\''public.worker_heartbeats'\'') IS NOT NULL THEN EXECUTE '\''TRUNCATE TABLE public.worker_heartbeats'\''; END IF; END $$;'
+        log "Clearing restored worker heartbeat runtime state..."
+        if [[ "${USE_DOCKER_DB}" == "true" ]]; then
+            run docker exec -e PGPASSWORD="${POSTGRES_PASSWORD:-}" "${DB_CONTAINER}" \
+                psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" \
+                -c "${clear_sql}"
+        else
+            run env PGPASSWORD="${POSTGRES_PASSWORD:-}" psql \
+                -v ON_ERROR_STOP=1 \
+                -h "${POSTGRES_SERVER}" \
+                -p "${POSTGRES_PORT}" \
+                -U "${POSTGRES_USER}" \
+                -d "${POSTGRES_DB}" \
+                -c "${clear_sql}"
+        fi
+    }
+
     # Find the dump file
     DUMP_FILE="$(find "${BACKUP_DIR}/database" -name "*.dump" -type f 2>/dev/null | head -1)"
     SQL_FILE="$(find "${BACKUP_DIR}/database" -name "*.sql" -type f 2>/dev/null | head -1)"
@@ -366,6 +388,7 @@ if [[ "${SKIP_DB}" == "false" ]]; then
                         warn "pg_restore reported warnings (this is often normal for --clean on a fresh database)."
                     }
             fi
+            clear_ephemeral_worker_heartbeats
             log "Database restore complete."
         fi
     elif [[ -n "${SQL_FILE}" ]]; then
@@ -391,6 +414,7 @@ if [[ "${SKIP_DB}" == "false" ]]; then
                     -d "${POSTGRES_DB}" \
                     -f "${SQL_FILE}"
             fi
+            clear_ephemeral_worker_heartbeats
             log "Database restore complete."
         fi
     else

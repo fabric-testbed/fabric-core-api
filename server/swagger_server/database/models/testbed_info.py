@@ -17,6 +17,12 @@ class FabricTestbedInfo(BaseMixin, TimestampMixin, TrackingMixin, db.Model):
     query: db.Query
     __tablename__ = 'testbed_info'
     __allow_unmapped__ = True
+    # step 13a: at most one active row - the readers use .one_or_none() on
+    # is_active, which raises MultipleResultsFound if a POST race ever lands two
+    __table_args__ = (
+        db.Index('uq_testbed_info_single_active', 'is_active', unique=True,
+                 postgresql_where=db.text('is_active')),
+    )
 
     is_active = db.Column(db.Boolean, default=True)
     json_data = db.Column(JSONB, nullable=False)

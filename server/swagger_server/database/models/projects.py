@@ -84,7 +84,8 @@ class FabricProjects(BaseMixin, TimestampMixin, TrackingMixin, db.Model):
     co_cou_id_pm = db.Column(db.Integer, nullable=True)
     co_cou_id_po = db.Column(db.Integer, nullable=True)
     co_cou_id_tk = db.Column(db.Integer, nullable=True)
-    communities = db.relationship('ProjectsCommunities', backref='projects', lazy=True)
+    communities = db.relationship('ProjectsCommunities', backref='projects', lazy=True,
+                                  order_by='ProjectsCommunities.id')
     description = db.Column(db.Text, nullable=False)
     expires_on = db.Column(db.DateTime(timezone=True), nullable=True)
     facility = db.Column(db.String(), default=os.getenv('CORE_API_DEFAULT_FACILITY'), nullable=False)
@@ -94,23 +95,30 @@ class FabricProjects(BaseMixin, TimestampMixin, TrackingMixin, db.Model):
     preferences = db.relationship('FabricPreferences', backref='projects', lazy=True)
     profile = db.relationship('FabricProfilesProjects', backref='projects', uselist=False, lazy=True)
     project_creators = db.relationship('FabricPeople', secondary=projects_creators, lazy='subquery',
+                                       order_by='FabricPeople.id',
                                        backref=db.backref('project_creators', lazy=True))
-    project_funding = db.relationship('ProjectsFunding', backref='projects', lazy=True)
+    project_funding = db.relationship('ProjectsFunding', backref='projects', lazy=True,
+                                      order_by='ProjectsFunding.id')
     project_lead_id = db.Column(db.Integer, db.ForeignKey('people.id'), nullable=True)
     project_lead = db.relationship('FabricPeople', backref='people', uselist=False)
     project_members = db.relationship('FabricPeople', secondary=projects_members, lazy='subquery',
+                                      order_by='FabricPeople.id',
                                       backref=db.backref('project_members', lazy=True))
     project_owners = db.relationship('FabricPeople', secondary=projects_owners, lazy='subquery',
+                                     order_by='FabricPeople.id',
                                      backref=db.backref('project_owners', lazy=True))
     project_storage = db.relationship('FabricStorage', secondary=projects_storage, lazy='subquery',
+                                      order_by='FabricStorage.id',
                                       backref=db.backref('projects_storage', lazy=True))
     project_type = db.Column(db.Enum(EnumProjectTypes), default=EnumProjectTypes.research, nullable=False)
     retired_date = db.Column(db.DateTime(timezone=True), nullable=True)
     review_required = db.Column(db.Boolean, default=True, nullable=False)
-    tags = db.relationship('ProjectsTags', backref='projects', lazy=True)
+    tags = db.relationship('ProjectsTags', backref='projects', lazy=True, order_by='ProjectsTags.id')
     token_holders = db.relationship('FabricPeople', secondary=token_holders, lazy='subquery',
+                                    order_by='FabricPeople.id',
                                     backref=db.backref('token_holders', lazy=True))
-    topics = db.relationship('ProjectsTopics', backref='projects', lazy=True)
+    topics = db.relationship('ProjectsTopics', backref='projects', lazy=True,
+                             order_by='ProjectsTopics.id')
     uuid = db.Column(db.String(), primary_key=False, nullable=False)
 
     def is_active(self) -> bool:

@@ -3,9 +3,9 @@ import os
 from swagger_server.api_logger import consoleLogger
 from swagger_server.database.models.people import FabricPeople, UserSubjectIdentifiers
 from swagger_server.models.check_cookie import CheckCookie, CheckCookieResults  # noqa: E501
-from swagger_server.response_code.comanage_utils import api
 from swagger_server.response_code.cors_response import cors_200, cors_500
-from swagger_server.response_code.people_utils import create_fabric_person_from_login, update_fabric_person
+from swagger_server.response_code.people_utils import bootstrap_person_from_login_claims
+from swagger_server.response_code.person_refresh import enqueue_person_refresh, person_is_stale
 from swagger_server.response_code.vouch_utils import vouch_get_custom_claims
 
 
@@ -54,22 +54,21 @@ def get_fabric_attributes(oidc_sub: str = None, claims: dict = None) -> dict:
         UserSubjectIdentifiers.sub == oidc_sub
     ).one_or_none()
     if sub_identifier:
-        # is a FABRIC user
+        # is a FABRIC user - local inspect only (step 13c): a stale COmanage
+        # mirror is refreshed by the worker person_refresh job (the legacy
+        # path ran a sync COmanage refresh on EVERY check-cookie)
         fab_person = FabricPeople.query.filter_by(
             id=sub_identifier.people_id
         ).one_or_none()
-        update_fabric_person(fab_person=fab_person)
+        if fab_person and person_is_stale(fab_person):
+            enqueue_person_refresh(str(fab_person.uuid), reason='check_cookie')
     else:
-        # might be a new FABRIC user
-        # check COmanage for user by sub
-        co_person = api.copeople_view_per_identifier(
-            identifier=oidc_sub, distinct_by_id=True
-        ).get('CoPeople', [])
-        if co_person:
-            # is a new FABRIC user
-            fab_person = create_fabric_person_from_login(claims=claims)
-        else:
-            # is not a new or existing FABRIC user
+        # might be a new FABRIC user, or a returning user with a new sub -
+        # bootstrap creates or heals synchronously (step 13c: sync creation is
+        # confined to check-cookie/whoami)
+        fab_person = bootstrap_person_from_login_claims()
+        if fab_person is not None and not fab_person.id:
+            # not an enrolled COmanage user
             fab_person = None
     if fab_person:
         roles = [r.name for r in fab_person.roles]

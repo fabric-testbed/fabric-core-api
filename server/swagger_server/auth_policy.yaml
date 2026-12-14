@@ -1,0 +1,1210 @@
+# FABRIC Core API — Auth Policy (source of truth)
+#
+# C2 contract. Documents the CURRENT runtime auth reality for every
+# operationId in swagger.yaml (no behavior change). Consumed by the auth-policy
+# drift tests (G3) and cross-checked against the generated auth_inventory.json
+# and the OpenAPI security blocks (G2's x-fabric-authz).
+#
+# Field semantics:
+#   runtime_gate  — decorator name applied to the handler, or "" if none.
+#                   "" is legal ONLY when anonymous: true OR an INBODY gap is
+#                   documented in notes.
+#   anonymous     — does an UNAUTHENTICATED request reach a SUCCESSFUL response?
+#                   INBODY ops reach the handler but return 401/403 in-body -> false.
+#   accepts       — ordered (OR-fallthrough) auth mechanisms a caller may present.
+#                   Vocabulary: VouchSession | FabricBearer | BastionSecret. [] = public.
+#   roles/ownership/token_classes — authz predicates enforced (decorator or in-body), or null.
+#   side_effects  — observed effects of the handler (governs async-read eligibility).
+#
+# Regenerate the companion inventory with:
+#   uv run python helper_scripts/gen_auth_inventory.py
+version: 1
+operations:
+  admin_email_outbox_get:
+    path: /admin/email/outbox
+    method: get
+    handler: response_code.admin_email_controller.admin_email_outbox_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_email_outbox_uuid_get:
+    path: /admin/email/outbox/{uuid}
+    method: get
+    handler: response_code.admin_email_controller.admin_email_outbox_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_email_outbox_uuid_resume_post:
+    path: /admin/email/outbox/{uuid}/resume
+    method: post
+    handler: response_code.admin_email_controller.admin_email_outbox_uuid_resume_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); admin-suppressed->pending guarded transition on email_outbox (delivery itself is by the worker outbox task, not this op)"
+  admin_email_outbox_uuid_retry_post:
+    path: /admin/email/outbox/{uuid}/retry
+    method: post
+    handler: response_code.admin_email_controller.admin_email_outbox_uuid_retry_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); failed/dead->pending guarded transition on email_outbox with attempts reset (delivery itself is by the worker outbox task, not this op)"
+  admin_email_outbox_uuid_suppress_post:
+    path: /admin/email/outbox/{uuid}/suppress
+    method: post
+    handler: response_code.admin_email_controller.admin_email_outbox_uuid_suppress_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); pending/failed->suppressed guarded transition on email_outbox"
+  admin_email_templates_get:
+    path: /admin/email/templates
+    method: get
+    handler: response_code.admin_email_controller.admin_email_templates_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_email_templates_key_get:
+    path: /admin/email/templates/{key}
+    method: get
+    handler: response_code.admin_email_controller.admin_email_templates_key_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_email_templates_key_patch:
+    path: /admin/email/templates/{key}
+    method: patch
+    handler: response_code.admin_email_controller.admin_email_templates_key_patch
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); updates email_templates (subject/body_text render-validated, version bumped); affects rendering of not-yet-dispatched events only"
+  admin_email_templates_key_preview_post:
+    path: /admin/email/templates/{key}/preview
+    method: post
+    handler: response_code.admin_email_controller.admin_email_templates_key_preview_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); POST with read semantics: renders in-memory only, nothing persisted"
+  admin_jobs_get:
+    path: /admin/jobs
+    method: get
+    handler: response_code.admin_jobs_controller.admin_jobs_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_jobs_uuid_get:
+    path: /admin/jobs/{uuid}
+    method: get
+    handler: response_code.admin_jobs_controller.admin_jobs_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_jobs_uuid_cancel_post:
+    path: /admin/jobs/{uuid}/cancel
+    method: post
+    handler: response_code.admin_jobs_controller.admin_jobs_uuid_cancel_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "queued-only guarded CAS to terminal failed; 423 while a worker lease is live"
+  admin_jobs_uuid_retry_post:
+    path: /admin/jobs/{uuid}/retry
+    method: post
+    handler: response_code.admin_jobs_controller.admin_jobs_uuid_retry_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "dead_letter/failed-only guarded CAS to queued with attempts reset; 409 on singleton collision"
+  admin_operations_get:
+    path: /admin/operations
+    method: get
+    handler: response_code.admin_operations_controller.admin_operations_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_operations_uuid_cancel_post:
+    path: /admin/operations/{uuid}/cancel
+    method: post
+    handler: response_code.admin_operations_controller.admin_operations_uuid_cancel_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); pending->cancelled guarded CAS on fabric_operations (a running operation's fate is decided by its execution lease and the recovery sweep, not this op)"
+  admin_operations_uuid_get:
+    path: /admin/operations/{uuid}
+    method: get
+    handler: response_code.admin_operations_controller.admin_operations_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: { anyOf: [operation-requester] }
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token, facility-operator, OR the operation's requester (requested_by_uuid) - step 12d: user-facing mutations poll their own 202 Location; list/cancel/retry stay admin/services-only"
+  admin_operations_uuid_retry_post:
+    path: /admin/operations/{uuid}/retry
+    method: post
+    handler: response_code.admin_operations_controller.admin_operations_uuid_retry_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); failed->pending guarded CAS on fabric_operations + job re-enqueue (the worker resumes the saga from current_step; needs_reconciliation is NOT retryable)"
+  admin_service_tokens_get:
+    path: /admin/service-tokens
+    method: get
+    handler: response_code.admin_service_tokens_controller.admin_service_tokens_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body authz requires a human credential (vouch cookie or CM user token) with facility-operator role; every token class is rejected (403) - a service token must never mint, rotate, or revoke service tokens"
+  admin_service_tokens_post:
+    path: /admin/service-tokens
+    method: post
+    handler: response_code.admin_service_tokens_controller.admin_service_tokens_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body authz requires a human credential (vouch cookie or CM user token) with facility-operator role; every token class is rejected (403) - a service token must never mint, rotate, or revoke service tokens; plaintext returned only in this response (SHA-256 stored)"
+  admin_service_tokens_uuid_get:
+    path: /admin/service-tokens/{uuid}
+    method: get
+    handler: response_code.admin_service_tokens_controller.admin_service_tokens_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body authz requires a human credential (vouch cookie or CM user token) with facility-operator role; every token class is rejected (403) - a service token must never mint, rotate, or revoke service tokens"
+  admin_service_tokens_uuid_revoke_post:
+    path: /admin/service-tokens/{uuid}/revoke
+    method: post
+    handler: response_code.admin_service_tokens_controller.admin_service_tokens_uuid_revoke_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body authz requires a human credential (vouch cookie or CM user token) with facility-operator role; every token class is rejected (403) - a service token must never mint, rotate, or revoke service tokens; active->revoked guarded transition (400 when already revoked)"
+  admin_service_tokens_uuid_rotate_post:
+    path: /admin/service-tokens/{uuid}/rotate
+    method: post
+    handler: response_code.admin_service_tokens_controller.admin_service_tokens_uuid_rotate_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body authz requires a human credential (vouch cookie or CM user token) with facility-operator role; every token class is rejected (403) - a service token must never mint, rotate, or revoke service tokens; 400 when revoked; replaces token_id+hash, plaintext returned once"
+  admin_task_runs_get:
+    path: /admin/task-runs
+    method: get
+    handler: response_code.admin_tasks_controller.admin_task_runs_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_task_runs_uuid_get:
+    path: /admin/task-runs/{uuid}
+    method: get
+    handler: response_code.admin_tasks_controller.admin_task_runs_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_worker_health_get:
+    path: /admin/worker/health
+    method: get
+    handler: response_code.admin_worker_controller.admin_worker_health_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); aggregate read, no per-row job listing (W2)"
+  admin_tasks_get:
+    path: /admin/tasks
+    method: get
+    handler: response_code.admin_tasks_controller.admin_tasks_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_tasks_name_get:
+    path: /admin/tasks/{name}
+    method: get
+    handler: response_code.admin_tasks_controller.admin_tasks_name_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403)"
+  admin_tasks_name_patch:
+    path: /admin/tasks/{name}
+    method: patch
+    handler: response_code.admin_tasks_controller.admin_tasks_name_patch
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); updates task_definitions"
+  admin_tasks_name_runs_post:
+    path: /admin/tasks/{name}/runs
+    method: post
+    handler: response_code.admin_tasks_controller.admin_tasks_name_runs_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz (403); enqueues a singleton job_queue run-now job (worker executes the task; an SKE run sends email from the worker, not this op)"
+  announcements_get:
+    path: /announcements
+    method: get
+    handler: response_code.announcements_controller.announcements_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public"
+  announcements_post:
+    path: /announcements
+    method: post
+    handler: response_code.announcements_controller.announcements_post
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [portal-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "portal-admin authz enforced in-body"
+  announcements_uuid_delete:
+    path: /announcements/{uuid}
+    method: delete
+    handler: response_code.announcements_controller.announcements_uuid_delete
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [portal-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "portal-admin authz enforced in-body"
+  announcements_uuid_get:
+    path: /announcements/{uuid}
+    method: get
+    handler: response_code.announcements_controller.announcements_uuid_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public"
+  announcements_uuid_patch:
+    path: /announcements/{uuid}
+    method: patch
+    handler: response_code.announcements_controller.announcements_uuid_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [portal-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "portal-admin authz enforced in-body"
+  bastionkeys_get:
+    path: /bastionkeys
+    method: get
+    handler: response_code.sshkeys_controller.bastionkeys_get
+    runtime_gate: "secret_required"
+    anonymous: false
+    accepts: [BastionSecret]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "legacy bastion shared secret in query string (migrate off query); pure read since step 9b — expired-key deactivation + garbage collection moved to the worker's ssh_key_maintenance task"
+  check_cookie_get:
+    path: /check-cookie
+    method: get
+    handler: response_code.check_cookie_controller.check_cookie_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: false }
+    notes: "optional-auth (anonymous-reachable); stale-user refresh moved to the worker person_refresh job (step 13c) — remaining effects are the enqueue (db write) and the first-login bootstrap create/heal (COmanage + db write; the bootstrap mutation is the client-migration workstream)"
+  core_api_metrics_events_get:
+    path: /core-api-metrics/events
+    method: get
+    handler: response_code.core_api_metrics_controller.core_api_metrics_events_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; services token class or facility-operator/viewer"
+  core_api_metrics_events_people_membership_uuid_get:
+    path: /core-api-metrics/events/people-membership/{uuid}
+    method: get
+    handler: response_code.core_api_metrics_controller.core_api_metrics_events_people_membership_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; services token class or facility-operator/viewer"
+  core_api_metrics_events_projects_membership_uuid_get:
+    path: /core-api-metrics/events/projects-membership/{uuid}
+    method: get
+    handler: response_code.core_api_metrics_controller.core_api_metrics_events_projects_membership_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; services token class or facility-operator/viewer"
+  core_api_metrics_overview_get:
+    path: /core-api-metrics/overview
+    method: get
+    handler: response_code.core_api_metrics_controller.core_api_metrics_overview_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public overview, pure read as of step 9a — the refresh (delete-all-then-insert) is worker-owned (task_monitor.run_cam_task, task_definition core_api_metrics) or admin run-now; the GET only reads the cached overview row"
+  core_api_metrics_people_details_uuid_get:
+    path: /core-api-metrics/people-details/{uuid}
+    method: get
+    handler: response_code.core_api_metrics_controller.core_api_metrics_people_details_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; services token class or facility-operator/viewer"
+  core_api_metrics_people_get:
+    path: /core-api-metrics/people
+    method: get
+    handler: response_code.core_api_metrics_controller.core_api_metrics_people_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; services token class or facility-operator/viewer"
+  core_api_metrics_projects_details_uuid_get:
+    path: /core-api-metrics/projects-details/{uuid}
+    method: get
+    handler: response_code.core_api_metrics_controller.core_api_metrics_projects_details_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; services token class or facility-operator/viewer"
+  core_api_metrics_projects_get:
+    path: /core-api-metrics/projects
+    method: get
+    handler: response_code.core_api_metrics_controller.core_api_metrics_projects_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; services token class or facility-operator/viewer"
+  journey_tracker_people_get:
+    path: /journey-tracker/people
+    method: get
+    handler: response_code.journey_tracker_controller.journey_tracker_people_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [readonly] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; readonly token class or facility-operator"
+  people_get:
+    path: /people
+    method: get
+    handler: response_code.people_controller.people_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: { anyOf: [storage_operator] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body active-user check (403) — every static token class resolves to an empty person and is denied; no self arm (17d-0: ownership dropped, nothing in the handler keys on the caller being the target); visibility is the TARGET's show_email preference; in-body role helpers ENRICH, not gate (17d-0: facility-operator/viewer see every email, people_controller.py:108, recorded under roles per the projects_get convention); storage_operator token (W1b) limited to exact-match lookup, non-privileged projection"
+  people_preferences_get:
+    path: /people/preferences
+    method: get
+    handler: response_code.people_controller.people_preferences_get
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-only static options"
+  people_profile_otheridentity_types_get:
+    path: /people/profile/otheridentity-types
+    method: get
+    handler: response_code.people_controller.people_profile_otheridentity_types_get
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-only static options"
+  people_profile_personalpage_types_get:
+    path: /people/profile/personalpage-types
+    method: get
+    handler: response_code.people_controller.people_profile_personalpage_types_get
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-only static options"
+  people_profile_preferences_get:
+    path: /people/profile/preferences
+    method: get
+    handler: response_code.people_controller.people_profile_preferences_get
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-only static options"
+  people_services_auth_get:
+    path: /people/services-auth
+    method: get
+    handler: response_code.people_controller.people_services_auth_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: { anyOf: [self] }
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body: services token class for any sub, else the sub must be one of the caller's own (active) subs → 403; unknown sub → 404. 17d-0: the facility-operator/viewer grant was removed — the handler has no such branch (people_controller.py:266-270)"
+  people_uuid_get:
+    path: /people/{uuid}
+    method: get
+    handler: response_code.people_controller.people_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: { anyOf: [self] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body active-user check (403) denies every static token class; any active user gets the 'other' projection; the full projection needs ownership self WITH as_self=true, or facility-operator/viewer (people_controller.py:343) — both ENRICH, not gate, recorded per the projects_get/projects_uuid_get convention (17d-0 added the roles entry); pure read (step 13c) — the org-affiliation FK backfill folded into the worker person_refresh job; the shared login helper no longer creates on miss"
+  people_uuid_patch:
+    path: /people/{uuid}
+    method: patch
+    handler: response_code.people_controller.people_uuid_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators] }
+    ownership: { anyOf: [self] }
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: false }
+    notes: "cookie-only; self or facility-operator; COmanage sync"
+  people_uuid_profile_patch:
+    path: /people/{uuid}/profile
+    method: patch
+    handler: response_code.people_controller.people_uuid_profile_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators] }
+    ownership: { anyOf: [self] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-only; self or facility-operator"
+  projects_communities_get:
+    path: /projects/communities
+    method: get
+    handler: response_code.projects_controller.projects_communities_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public static options"
+  projects_funding_agencies_get:
+    path: /projects/funding-agencies
+    method: get
+    handler: response_code.projects_controller.projects_funding_agencies_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public static options"
+  projects_funding_directorates_get:
+    path: /projects/funding-directorates
+    method: get
+    handler: response_code.projects_controller.projects_funding_directorates_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public static options"
+  projects_get:
+    path: /projects
+    method: get
+    handler: response_code.projects_controller.projects_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "optional-auth — anonymous gets public projects; authenticated/role callers get richer data (in-body role helpers ENRICH, not gate)"
+  projects_post:
+    path: /projects
+    method: post
+    handler: response_code.projects_controller.projects_post
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: true }
+    notes: "cookie-only; project create — COmanage COU/role creation + inline email"
+  projects_preferences_get:
+    path: /projects/preferences
+    method: get
+    handler: response_code.projects_controller.projects_preferences_get
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-only static options"
+  projects_profile_preferences_get:
+    path: /projects/profile/preferences
+    method: get
+    handler: response_code.projects_controller.projects_profile_preferences_get
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-only static options"
+  projects_project_types_get:
+    path: /projects/project-types
+    method: get
+    handler: response_code.projects_controller.projects_project_types_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public static options"
+  projects_tags_get:
+    path: /projects/tags
+    method: get
+    handler: response_code.projects_controller.projects_tags_get
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-only static options"
+  projects_uuid_communities_patch:
+    path: /projects/{uuid}/communities
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_communities_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: ""
+  projects_uuid_delete:
+    path: /projects/{uuid}
+    method: delete
+    handler: response_code.projects_controller.projects_uuid_delete
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: true }
+    notes: "cookie-only; facility-operator/project-admin; COmanage teardown + email"
+  projects_uuid_expires_on_patch:
+    path: /projects/{uuid}/expires-on
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_expires_on_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-only; facility-operator/project-admin"
+  projects_uuid_get:
+    path: /projects/{uuid}
+    method: get
+    handler: response_code.projects_controller.projects_uuid_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, facility-viewers] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "pure read — lifecycle mutation moved to the worker project_lifecycle sweep (13b); the shared login helper is local-only since 13c; in-body role helpers ENRICH from local tables"
+  projects_uuid_patch:
+    path: /projects/{uuid}
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: { anyOf: [project-owner] }
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: false }
+    notes: "cookie-only; project owner/admin/facility"
+  projects_uuid_personnel_patch:
+    path: /projects/{uuid}/personnel
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_personnel_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: { anyOf: [project-owner] }
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: true }
+    notes: ""
+  projects_uuid_profile_patch:
+    path: /projects/{uuid}/profile
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_profile_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: { anyOf: [project-owner] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: ""
+  projects_uuid_project_creators_patch:
+    path: /projects/{uuid}/project-creators
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_project_creators_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-only; facility-operator; creator junction table"
+  projects_uuid_project_funding_patch:
+    path: /projects/{uuid}/project-funding
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_project_funding_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: { anyOf: [project-owner] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: ""
+  projects_uuid_project_lead_patch:
+    path: /projects/{uuid}/project-lead
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_project_lead_patch
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "centralized gate: login_or_token_required (cookie-or-bearer) — 401 anonymous before handler; 403 in-body unless project-admin or facility-operator"
+  projects_uuid_project_members_patch:
+    path: /projects/{uuid}/project-members
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_project_members_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: { anyOf: [project-owner] }
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: true }
+    notes: ""
+  projects_uuid_project_owners_patch:
+    path: /projects/{uuid}/project-owners
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_project_owners_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: { anyOf: [project-owner] }
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: true }
+    notes: ""
+  projects_uuid_review_required_patch:
+    path: /projects/{uuid}/review-required
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_review_required_patch
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "centralized gate: login_or_token_required (cookie-or-bearer) — 401 anonymous before handler; 403 in-body unless project-admin or facility-operator"
+  projects_uuid_tags_patch:
+    path: /projects/{uuid}/tags
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_tags_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: ""
+  projects_uuid_token_holders_patch:
+    path: /projects/{uuid}/token-holders
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_token_holders_patch
+    runtime_gate: "login_required"
+    anonymous: false
+    accepts: [VouchSession]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: { anyOf: [project-owner] }
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: true }
+    notes: ""
+  projects_uuid_topics_patch:
+    path: /projects/{uuid}/topics
+    method: patch
+    handler: response_code.projects_controller.projects_uuid_topics_patch
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators, project-admins] }
+    ownership: { anyOf: [project-owner] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "centralized gate: login_or_token_required (cookie-or-bearer) — 401 anonymous before handler; 403 in-body unless project-admin, facility-operator, or project-owner"
+  quotas_get:
+    path: /quotas
+    method: get
+    handler: response_code.quotas_controller.quotas_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; in-body services-token or facility-operator authz"
+  quotas_post:
+    path: /quotas
+    method: post
+    handler: response_code.quotas_controller.quotas_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "centralized gate: login_or_token_required (cookie-or-bearer) — 401 anonymous before handler; 403 in-body unless services token or facility-operator; step-11c operations producer: records a fabric_operations row, honors Idempotency-Key replay, 423 on an active operation, Prefer: respond-async → 202 + Location with worker execution"
+  quotas_uuid_delete:
+    path: /quotas/{uuid}
+    method: delete
+    handler: response_code.quotas_controller.quotas_uuid_delete
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "centralized gate: login_or_token_required (cookie-or-bearer) — 401 anonymous before handler; 403 in-body unless services token or facility-operator; step-11c operations producer: records a fabric_operations row, honors Idempotency-Key replay, 423 on an active operation, Prefer: respond-async → 202 + Location with worker execution"
+  quotas_uuid_get:
+    path: /quotas/{uuid}
+    method: get
+    handler: response_code.quotas_controller.quotas_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "centralized gate: login_or_token_required (cookie-or-bearer) — 401 anonymous before handler; 403 in-body unless services token or facility-operator"
+  quotas_uuid_put:
+    path: /quotas/{uuid}
+    method: put
+    handler: response_code.quotas_controller.quotas_uuid_put
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "centralized gate: login_or_token_required (cookie-or-bearer) — 401 anonymous before handler; 403 in-body unless services token or facility-operator; step-11c operations producer: records a fabric_operations row, honors Idempotency-Key replay, 423 on an active operation, Prefer: respond-async → 202 + Location with worker execution"
+  sshkeys_get:
+    path: /sshkeys
+    method: get
+    handler: response_code.sshkeys_controller.sshkeys_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: { anyOf: [self] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; self/visibility"
+  sshkeys_post:
+    path: /sshkeys
+    method: post
+    handler: response_code.sshkeys_controller.sshkeys_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: { anyOf: [self] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: ""
+  sshkeys_put:
+    path: /sshkeys
+    method: put
+    handler: response_code.sshkeys_controller.sshkeys_put
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: { anyOf: [self] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: ""
+  sshkeys_uuid_delete:
+    path: /sshkeys/{uuid}
+    method: delete
+    handler: response_code.sshkeys_controller.sshkeys_uuid_delete
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: { anyOf: [self] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: ""
+  sshkeys_uuid_get:
+    path: /sshkeys/{uuid}
+    method: get
+    handler: response_code.sshkeys_controller.sshkeys_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: { anyOf: [self] }
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; self/visibility"
+  storage_get:
+    path: /storage
+    method: get
+    handler: response_code.storage_controller.storage_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: { anyOf: [project-member] }
+    token_classes: { anyOf: [readonly, services, storage_operator] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; project membership or facility-operator role (17e-0 D1: the handler never checks facility-viewers; policy corrected to code); readonly/services read via facility-operator promotion, storage_operator (W1b) reads as itself"
+  storage_post:
+    path: /storage
+    method: post
+    handler: response_code.storage_controller.storage_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [storage_operator] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; facility-operator, or the storage_operator token (W1b)"
+  storage_sites_get:
+    path: /storage/sites
+    method: get
+    handler: response_code.storage_controller.storage_sites_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer static options"
+  storage_uuid_delete:
+    path: /storage/{uuid}
+    method: delete
+    handler: response_code.storage_controller.storage_uuid_delete
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [storage_operator] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; facility-operator, or the storage_operator token (W1b)"
+  storage_uuid_get:
+    path: /storage/{uuid}
+    method: get
+    handler: response_code.storage_controller.storage_uuid_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: { anyOf: [project-member] }
+    token_classes: { anyOf: [readonly, services] }
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "cookie-or-bearer; project membership or facility-operator role (17e-0 D1: the handler never checks facility-viewers; policy corrected to code); readonly/services read via facility-operator promotion (documented at W1b, behavior unchanged)"
+  storage_uuid_patch:
+    path: /storage/{uuid}
+    method: patch
+    handler: response_code.storage_controller.storage_uuid_patch
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [storage_operator] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "cookie-or-bearer; facility-operator, or the storage_operator token (W1b)"
+  testbed_info_get:
+    path: /testbed-info
+    method: get
+    handler: response_code.testbed_info_controller.testbed_info_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public/optional-auth pure read of the single active row (the declared view-counter write never existed in the handler; corrected in step 13a)"
+  testbed_info_post:
+    path: /testbed-info
+    method: post
+    handler: response_code.testbed_info_controller.testbed_info_post
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: { anyOf: [facility-operators] }
+    ownership: null
+    token_classes: { anyOf: [services] }
+    side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
+    notes: "centralized gate: login_or_token_required (cookie-or-bearer) — 401 anonymous before handler; 403 in-body unless services token or facility-operator"
+  version_get:
+    path: /version
+    method: get
+    handler: response_code.version_controller.version_get
+    runtime_gate: ""
+    anonymous: true
+    accepts: []
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
+    notes: "public"
+  whoami_get:
+    path: /whoami
+    method: get
+    handler: response_code.whoami_controller.whoami_get
+    runtime_gate: "login_or_token_required"
+    anonymous: false
+    accepts: [VouchSession, FabricBearer]
+    roles: null
+    ownership: null
+    token_classes: null
+    side_effects: { calls_comanage: true, writes_database: true, sends_email: false }
+    notes: "cookie or bearer identity; stale-user refresh moved to the worker person_refresh job (step 13c) — remaining effects are the enqueue (db write) and the first-login bootstrap create/heal (COmanage + db write)"

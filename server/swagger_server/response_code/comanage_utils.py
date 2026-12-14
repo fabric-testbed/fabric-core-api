@@ -1,7 +1,14 @@
 import os
+import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 from comanage_api import ComanageApi
+from requests.exceptions import ChunkedEncodingError, ConnectionError as RequestsConnectionError, HTTPError, \
+    JSONDecodeError, RequestException, RetryError, Timeout
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 
 from swagger_server.api_logger import consoleLogger, metricsLogger
 from swagger_server.database.db import db
@@ -27,6 +34,77 @@ api = ComanageApi(
     co_api_org_name=os.getenv('COMANAGE_API_CO_NAME'),
     co_ssh_key_authenticator_id=os.getenv('COMANAGE_API_SSH_KEY_AUTHENTICATOR_ID')
 )
+
+
+class IncompleteRefresh(RuntimeError):
+    """Strict update_fabric_person() stopped; ``failed_steps`` names why."""
+
+    def __init__(self, failed_steps: list):
+        super().__init__('update_fabric_person() incomplete refresh steps: {0}'.format(', '.join(failed_steps)))
+        self.failed_steps = list(failed_steps)
+
+
+# The refresh steps swallow their exceptions and return False, which is the
+# contract every request-path caller relies on, so the cause has to reach a
+# strict caller some other way. This is {step: repr(exc)} for each step that
+# failed on transport, or None when nobody is recording. The value is a scrubbed
+# cause, not the repr: see _transport_cause.
+_transport_failed_steps = ContextVar('transport_failed_steps', default=None)
+
+
+@contextmanager
+def recording_transport_failures():
+    """Collect, for the caller, which refresh steps failed on transport."""
+    noted = {}
+    token = _transport_failed_steps.set(noted)
+    try:
+        yield noted
+    finally:
+        _transport_failed_steps.reset(token)
+
+
+def is_transport_failure(exc: Exception) -> bool:
+    """True when ``exc`` says the registry could not be reached, not what it holds.
+
+    The client retries 429 and most 5xx on GET/PUT/DELETE itself and then
+    raises RetryError, not HTTPError, so that is what a registry outage looks
+    like on a read. POST is never retried (fabric-comanage-api >= 0.3.0, so a
+    create cannot be replayed into a duplicate), so a POST outage arrives as
+    HTTPError after one request, as do 501 and its like. A maintenance page answers 200 with HTML, hence
+    JSONDecodeError. A 4xx is the registry answering about this person, so it
+    stays a data failure. A non-requests OSError is included because the failure
+    can be ours: on 2026-10-29 the storage underneath the worker went away and
+    requests raised a bare OSError for the CA bundle it could no longer read.
+    """
+    if isinstance(exc, HTTPError):
+        return exc.response is not None and (exc.response.status_code >= 500 or exc.response.status_code == 429)
+    if isinstance(exc, (ChunkedEncodingError, JSONDecodeError, RequestsConnectionError, RetryError, Timeout)):
+        return True
+    return isinstance(exc, OSError) and not isinstance(exc, RequestException)
+
+
+def _transport_cause(exc: Exception) -> str:
+    """Say why the registry failed, in text that is the same for every person.
+
+    A dead letter is grouped on its error string, and the raw repr carries the
+    request URL with the person's id, which would split one outage into a row per
+    person. It also buries the reason hundreds of characters in. urllib3's
+    MaxRetryError holds the underlying reason, so prefer that.
+    """
+    reason = getattr(exc.args[0], 'reason', None) if exc.args else None
+    text = str(exc if reason is None else reason)
+    return '{0}: {1}'.format(type(exc).__name__, re.sub(r'0x[0-9a-fA-F]+|\?\S*', '', text))[:160]
+
+
+def _note_transport_failure(step: str, exc: Exception) -> None:
+    noted = _transport_failed_steps.get()
+    if noted is not None and is_transport_failure(exc):
+        noted[step] = _transport_cause(exc)
+
+
+def failed_on_transport(step: str) -> bool:
+    """True when a recording caller has ``step`` down as a transport failure."""
+    return step in (_transport_failed_steps.get() or {})
 
 
 def import_comanage_group(co_cou_id: int) -> bool:
@@ -235,6 +313,29 @@ def update_people_identifiers(fab_person_id: int, co_person_id: int) -> None:
         consoleLogger.error(details)
 
 
+def org_identities_for_link(org_identity_id) -> list:
+    """OrgIdentities behind one CoOrgIdentityLink; [] when COmanage has hard-deleted it.
+
+    A link can outlive the OrgIdentity it points at. A soft delete still returns
+    the row (with Deleted set, which the callers' guard skips); a HARD delete
+    answers 404 "OrgIdentity Unknown". Raised inside a caller's link loop, that
+    404 aborted the whole step, so one dangling link discarded every other
+    link's work and person_refresh dead-lettered on a condition no retry can
+    fix (alpha-6, 2026-09-17). Only 404 is absorbed: any other failure still
+    raises, because skipping a link on a transient error would drop its
+    organization from the add/remove diff.
+    """
+    try:
+        return api.org_identities_view_one(org_identity_id=org_identity_id).get('OrgIdentities', [])
+    except HTTPError as exc:
+        if exc.response is None or exc.response.status_code != 404:
+            raise
+        consoleLogger.warning(
+            '[NEEDS REVIEW] org_identity_id = {0} (dangling link: OrgIdentity not found in COmanage)'.format(
+                org_identity_id))
+        return []
+
+
 def update_org_affiliation(fab_person_id: int, co_person_id: int) -> None:
     try:
         fab_person = FabricPeople.query.filter_by(id=fab_person_id).one_or_none()
@@ -246,7 +347,7 @@ def update_org_affiliation(fab_person_id: int, co_person_id: int) -> None:
             org_identity_id = org_link.get('OrgIdentityId')
             fab_org = Organizations.query.filter_by(org_identity_id=org_identity_id).one_or_none()
             if not fab_org:
-                org_identity = api.org_identities_view_one(org_identity_id=org_identity_id).get('OrgIdentities', [])
+                org_identity = org_identities_for_link(org_identity_id)
                 for oi in org_identity:
                     organization = oi.get('O', None)
                     affiliation = oi.get('Affiliation', None)
@@ -277,7 +378,31 @@ def update_org_affiliation(fab_person_id: int, co_person_id: int) -> None:
         consoleLogger.error(details)
 
 
-def update_people_roles(fab_person_id: int, co_person_id: int) -> None:
+# people_roles is unique on (co_cou_id, people_id) -- one row per COU
+# membership -- while the refresh loop looks a role up by co_person_role_id.
+# COmanage can hold TWO live CoPersonRoles for one person in one COU, so the
+# second one misses the lookup and collides on insert. update_people_roles
+# skips it rather than reporting a failed step -- see the comment at that skip.
+ROLES_UNIQUE_CONSTRAINT = 'constraint_fabric_roles'
+
+
+def is_duplicate_cou_membership(exc) -> bool:
+    """True when exc is the (co_cou_id, people_id) unique violation.
+
+    Read from psycopg2's diagnostics where available so a second unique index
+    on this table could never be mistaken for this one; the string fallback
+    covers drivers that do not populate diag.
+    """
+    if not isinstance(exc, IntegrityError):
+        return False
+    diag = getattr(getattr(exc, 'orig', None), 'diag', None)
+    constraint_name = getattr(diag, 'constraint_name', None)
+    if constraint_name:
+        return constraint_name == ROLES_UNIQUE_CONSTRAINT
+    return ROLES_UNIQUE_CONSTRAINT in str(exc)
+
+
+def update_people_roles(fab_person_id: int, co_person_id: int) -> bool:
     """
     CoPersonRoles - from COmanage
     - affiliation - role affiliation type
@@ -289,8 +414,12 @@ def update_people_roles(fab_person_id: int, co_person_id: int) -> None:
     - people_id - foreignkey link to people table
     - status - role status
     """
+    success = True
     try:
         fab_person = FabricPeople.query.filter_by(id=fab_person_id).one_or_none()
+        if not fab_person:
+            consoleLogger.error("update_people_roles(): no FabricPeople row for id={0}".format(fab_person_id))
+            return False
         co_roles = api.coperson_roles_view_per_coperson(coperson_id=co_person_id).get('CoPersonRoles', [])
         fab_roles = fab_person.roles
         co_role_ids = [int(r.get('Id')) for r in co_roles]
@@ -308,6 +437,26 @@ def update_people_roles(fab_person_id: int, co_person_id: int) -> None:
         for co_role in co_roles:
             co_person_role_id = co_role.get('Id', None)
             co_cou_id = co_role.get('CouId')
+            if co_cou_id is None:
+                # A CoPersonRole with no CouId is a CO-level membership, not a
+                # COU-backed role: there is no group to resolve and never will
+                # be (import_comanage_group would GET cous/None.json and take a
+                # 404 on every single refresh). FABRIC mirrors only COU-backed
+                # roles, so skipping it loses nothing.
+                #
+                # Deliberately NOT success = False. Reporting an unsatisfiable
+                # role as a failed step makes strict refresh
+                # (update_fabric_person(fail_on_partial=True), the worker's
+                # person_refresh job) raise before it stamps
+                # fab_person.updated -- so the person stays permanently stale,
+                # every login re-enqueues, and each job burns its five attempts
+                # into dead_letter. A genuine co_cou_id that cannot be imported
+                # still sets success = False below: that one is transient and
+                # worth a retry.
+                consoleLogger.debug(
+                    'SKIP: CoPersonRole {0} has no CouId (CO-level role, not COU-backed)'.format(
+                        co_person_role_id))
+                continue
             fab_role = FabricRoles.query.filter_by(co_person_role_id=co_person_role_id).one_or_none()
             fab_group = FabricGroups.query.filter_by(co_cou_id=co_cou_id).one_or_none()
             if not fab_group:
@@ -318,6 +467,31 @@ def update_people_roles(fab_person_id: int, co_person_id: int) -> None:
             if fab_group:
                 if not fab_role:
                     if co_person_role_id in roles_added and str(co_role.get('Status')).casefold() == 'active':
+                        # A second live CoPersonRole in a COU this person already
+                        # holds. people_roles is unique on (co_cou_id, people_id),
+                        # so the row that exists ALREADY mirrors this membership
+                        # and the duplicate carries nothing the model can hold.
+                        #
+                        # Deliberately NOT success = False, for the same reason as
+                        # the CouId-null skip above: reporting an unsatisfiable
+                        # role as a failed step makes strict refresh
+                        # (update_fabric_person(fail_on_partial=True), the worker's
+                        # person_refresh job) raise before it stamps
+                        # fab_person.updated -- so the person stays permanently
+                        # stale, every login re-enqueues, and each job burns its
+                        # five attempts into dead_letter. This is a durable
+                        # COmanage state, not a transient error: no retry fixes it.
+                        #
+                        # Nor is the row rewritten to adopt the duplicate's
+                        # co_person_role_id -- COmanage keeps returning both ids,
+                        # so each refresh would hand the row to whichever came
+                        # last and flap it forever.
+                        if FabricRoles.query.filter_by(
+                                co_cou_id=co_cou_id, people_id=fab_person_id).one_or_none():
+                            consoleLogger.info(
+                                'DUPLICATE ROLE: skipping CoPersonRole {0} - people_id {1} already holds '
+                                'co_cou_id {2}'.format(co_person_role_id, fab_person_id, co_cou_id))
+                            continue
                         fab_role = FabricRoles()
                         fab_role.affiliation = co_role.get('Affiliation', 'member')
                         fab_role.co_cou_id = co_cou_id
@@ -333,8 +507,17 @@ def update_people_roles(fab_person_id: int, co_person_id: int) -> None:
                             consoleLogger.info(
                                 "CREATE: entry in 'roles' table for co_person_role_id: {0}".format(co_person_role_id))
                         except Exception as exc:
-                            consoleLogger.error('DUPLICATE ROLE: {0}'.format(exc))
                             db.session.rollback()
+                            if is_duplicate_cou_membership(exc):
+                                # lost the race with a concurrent refresh of the
+                                # same person; the winner wrote the membership, so
+                                # the outcome is the intended one, not a failure.
+                                consoleLogger.info(
+                                    'DUPLICATE ROLE: CoPersonRole {0} raced an existing co_cou_id {1} row '
+                                    'for people_id {2}'.format(co_person_role_id, co_cou_id, fab_person_id))
+                                continue
+                            consoleLogger.error('ROLE CREATE FAILED: {0}'.format(exc))
+                            success = False
                             continue
                         # metrics log - User role added:
                         # 2022-09-06 19:45:56,022 User event usr:dead-beef-dead-beef modify-add role ROLE
@@ -364,12 +547,17 @@ def update_people_roles(fab_person_id: int, co_person_id: int) -> None:
             else:
                 consoleLogger.warning(
                     "ERROR: unable to locate co_cou_id {0} in the 'groups' table".format(co_cou_id))
+                success = False
+        return success
     except Exception as exc:
+        db.session.rollback()
         details = 'Oops! something went wrong with update_people_roles(): {0}'.format(exc)
         consoleLogger.error(details)
+        _note_transport_failure('update_people_roles', exc)
+        return False
 
 
-def update_email_addresses(fab_person_id: int, co_person_id: int) -> None:
+def update_email_addresses(fab_person_id: int, co_person_id: int) -> bool:
     """
     EmailAddresses - from COmanage
     - co_email_address_id - EmailAddress Id as integer in COmanage
@@ -400,9 +588,13 @@ def update_email_addresses(fab_person_id: int, co_person_id: int) -> None:
                 db.session.commit()
                 consoleLogger.info(
                     'UPDATE EmailAddress: email={0}, fab_person_id={1}'.format(fab_email.email, fab_email.people_id))
+        return True
     except Exception as exc:
+        db.session.rollback()
         details = 'Oops! something went wrong with update_email_addresses(): {0}'.format(exc)
         consoleLogger.error(details)
+        _note_transport_failure('update_email_addresses', exc)
+        return False
 
 
 def update_groups():
@@ -478,7 +670,7 @@ def update_organizations() -> None:
         consoleLogger.error(details)
 
 
-def update_user_subject_identities(fab_person: FabricPeople):
+def update_user_subject_identities(fab_person: FabricPeople) -> bool:
     try:
         entity_identifiers = api.identifiers_view_per_entity(
             entity_type='copersonid',
@@ -497,11 +689,18 @@ def update_user_subject_identities(fab_person: FabricPeople):
             fab_sub = UserSubjectIdentifiers.query.filter(
                 UserSubjectIdentifiers.people_id == fab_person.id, UserSubjectIdentifiers.sub == sub).one_or_none()
             if not fab_sub:
-                fab_sub = UserSubjectIdentifiers()
-                fab_sub.people_id = fab_person.id
-                fab_sub.sub = sub
-                fab_person.user_sub_identities.append(fab_sub)
+                # ON CONFLICT DO NOTHING closes the check-then-insert race
+                result = db.session.execute(
+                    pg_insert(UserSubjectIdentifiers).values(
+                        people_id=fab_person.id, sub=sub).on_conflict_do_nothing())
                 db.session.commit()
+                if result.rowcount == 0:
+                    # uq_user_subject_identifiers_sub is GLOBAL - the sub belongs to
+                    # another person (COmanage duplicate CoPeople); skip, do not adopt
+                    consoleLogger.warning(
+                        "update_user_subject_identities(): sub '{0}' already belongs to another person; "
+                        "skipped for usr:{1}".format(sub, str(fab_person.uuid)))
+                    continue
                 # metrics log - People sub added:
                 # 2022-09-06 19:45:56,022 People event usr:dead-beef-dead-beef modify-add sub <sub> by usr:fead-beaf-fead-beaf
                 log_msg = 'People event usr:{0} modify-add sub \'{1}\' by usr:{2}'.format(str(fab_person.uuid), sub,
@@ -520,12 +719,17 @@ def update_user_subject_identities(fab_person: FabricPeople):
                 log_msg = 'People event usr:{0} modify-remove sub \'{1}\' by usr:{2}'.format(str(fab_person.uuid), sub,
                                                                                              str(fab_person.uuid))
                 metricsLogger.info(log_msg)
+        return True
     except Exception as exc:
+        db.session.rollback()
         details = 'Oops! something went wrong with update_user_subject_identities(): {0}'.format(exc)
         consoleLogger.error(details)
+        _note_transport_failure('update_user_subject_identities', exc)
+        return False
 
 
-def update_user_org_affiliations(fab_person: FabricPeople):
+def update_user_org_affiliations(fab_person: FabricPeople) -> bool:
+    success = True
     try:
         co_orgidentity_links = api.coorg_identity_links_view_by_identity(
             identity_type='copersonid',
@@ -536,7 +740,7 @@ def update_user_org_affiliations(fab_person: FabricPeople):
             org_identity_id = org_link.get('OrgIdentityId')
             fab_org = Organizations.query.filter_by(org_identity_id=org_identity_id).one_or_none()
             if not fab_org:
-                org_identity = api.org_identities_view_one(org_identity_id=org_identity_id).get('OrgIdentities', [])
+                org_identity = org_identities_for_link(org_identity_id)
                 for oi in org_identity:
                     organization = oi.get('O', None)
                     affiliation = oi.get('Affiliation', None)
@@ -554,6 +758,7 @@ def update_user_org_affiliations(fab_person: FabricPeople):
                             org_new.append(fab_org.organization)
                         except Exception as exc:
                             consoleLogger.error(exc)
+                            success = False
                             continue
                     else:
                         consoleLogger.warning('[NEEDS REVIEW] org_identity_id = {0}'.format(org_identity_id))
@@ -567,11 +772,14 @@ def update_user_org_affiliations(fab_person: FabricPeople):
             fab_org = UserOrgAffiliations.query.filter(
                 UserOrgAffiliations.people_id == fab_person.id, UserOrgAffiliations.affiliation == org).one_or_none()
             if not fab_org:
-                fab_org = UserOrgAffiliations()
-                fab_org.people_id = fab_person.id
-                fab_org.affiliation = org
-                fab_person.user_org_affiliations.append(fab_org)
+                # ON CONFLICT DO NOTHING closes the check-then-insert race
+                # against constraint_user_org_affiliations (people_id, affiliation)
+                result = db.session.execute(
+                    pg_insert(UserOrgAffiliations).values(
+                        people_id=fab_person.id, affiliation=org).on_conflict_do_nothing())
                 db.session.commit()
+                if result.rowcount == 0:
+                    continue
                 # metrics log - People affiliation added:
                 # 2022-09-06 19:45:56,022 People event usr:dead-beef-dead-beef modify-add affiliation <sub> by usr:fead-beaf-fead-beaf
                 log_msg = 'People event usr:{0} modify-add affiliation \'{1}\' by usr:{2}'.format(str(fab_person.uuid),
@@ -592,9 +800,13 @@ def update_user_org_affiliations(fab_person: FabricPeople):
                     str(fab_person.uuid), org,
                     str(fab_person.uuid))
                 metricsLogger.info(log_msg)
+        return success
     except Exception as exc:
-        details = 'Oops! something went wrong with update_user_subject_identities(): {0}'.format(exc)
+        db.session.rollback()
+        details = 'Oops! something went wrong with update_user_org_affiliations(): {0}'.format(exc)
         consoleLogger.error(details)
+        _note_transport_failure('update_user_org_affiliations', exc)
+        return False
 
 
 def is_fabric_active_user(co_person_id: int) -> bool:

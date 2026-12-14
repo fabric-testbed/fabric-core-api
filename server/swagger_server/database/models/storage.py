@@ -32,7 +32,8 @@ class FabricStorage(BaseMixin, TimestampMixin, TrackingMixin, db.Model):
     expires_on = db.Column(db.DateTime(timezone=True), nullable=False)
     project_id = db.Column(db.Integer, db.ForeignKey('projects.id'), nullable=False)
     requested_by_id = db.Column(db.Integer, db.ForeignKey('people.id'), nullable=False)
-    sites = db.relationship('StorageSites', backref='storage', lazy=True)
+    sites = db.relationship('StorageSites', backref='storage', lazy=True,
+                            order_by='StorageSites.id')
     uuid = db.Column(db.String(), primary_key=False, nullable=False)
     volume_name = db.Column(db.String())
     volume_size_gb = db.Column(db.Integer, nullable=True)

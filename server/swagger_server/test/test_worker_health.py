@@ -13,6 +13,7 @@ pinned here is the shape the consumers depend on:
 
 import ast
 import json
+import re
 from pathlib import Path
 
 from swagger_server import worker as worker_module
@@ -53,6 +54,11 @@ def _health(**overrides):
         "domain_events": {
             "undispatched": 0,
             "oldest_undispatched_age_seconds": None,
+        },
+        "service_tokens": {
+            "expiring_within_30_days": 0,
+            "expiring_within_60_days": 0,
+            "expired_unrevoked": 0,
         },
     }
     health.update(overrides)
@@ -165,6 +171,189 @@ def test_compact_worker_health_response_preserves_load_bearing_nulls(monkeypatch
     assert result["job_queue"]["oldest_queued_age_seconds"] is None
     assert result["email_outbox"]["oldest_pending_age_seconds"] is None
     assert result["domain_events"]["oldest_undispatched_age_seconds"] is None
+
+
+# ---------------------------------------------------------------------------
+# Managed service-token expiry (step 18-1). The counts themselves are proved
+# against Postgres in test_worker_health_live.py; these pin what can be pinned
+# without one.
+# ---------------------------------------------------------------------------
+
+
+def test_token_expiry_is_compared_on_the_database_clock():
+    """now() in the SQL, and no datetime handed over from this process.
+
+    A Python ``datetime.now()`` bound into the query would compare the rows
+    against the caller's clock; the only binds allowed are the two horizons,
+    which are intervals and carry no clock.
+    """
+    from datetime import datetime, timedelta
+
+    from sqlalchemy.dialects import postgresql
+
+    from swagger_server.database.worker_health_ops import service_token_expiry_stmt
+
+    compiled = service_token_expiry_stmt().compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+
+    # Each horizon (live test + bound) twice, and the expired test once.
+    assert sql.count("now()") == 5
+    binds = list(compiled.params.values())
+    assert sorted(binds) == [timedelta(days=30), timedelta(days=60)]
+    assert not any(isinstance(value, datetime) for value in binds)
+
+
+def test_token_expiry_counts_only_live_tokens():
+    from sqlalchemy.dialects import postgresql
+
+    from swagger_server.database.worker_health_ops import service_token_expiry_stmt
+
+    sql = str(service_token_expiry_stmt().compile(dialect=postgresql.dialect()))
+    where = sql.rsplit("WHERE", 1)[1]
+    horizon_30, horizon_60, _expired = re.findall(r"FILTER \(WHERE (.*?)\) AS", sql)
+
+    # Revoked tokens are in no count at all.
+    assert where.strip() == "service_tokens.revoked_at IS NULL"
+    # Strictly later than now(): the verifier rejects expires_on <= now, and a
+    # NULL expires_on fails this comparison, so it is in neither horizon.
+    for horizon in (horizon_30, horizon_60):
+        assert horizon.startswith("service_tokens.expires_on > now() AND ")
+    assert "token_hash" not in sql and "token_id" not in sql
+
+
+def test_expired_unrevoked_is_the_complement_of_live_and_its_own_count():
+    from sqlalchemy.dialects import postgresql
+
+    from swagger_server.database.worker_health_ops import service_token_expiry_stmt
+
+    sql = str(service_token_expiry_stmt().compile(dialect=postgresql.dialect()))
+    filters = re.findall(r"FILTER \(WHERE (.*?)\) AS", sql)
+
+    # No gap and no overlap at now(): > in the horizons, <= here. A NULL
+    # expires_on fails this comparison too, so a token with no expiry is never
+    # counted as expired.
+    assert len(filters) == 3
+    assert filters[2] == "service_tokens.expires_on <= now()"
+
+
+def test_token_expiry_horizons_are_30_and_60_days():
+    from swagger_server.database import worker_health_ops
+
+    assert worker_health_ops.SERVICE_TOKEN_EXPIRY_FINDING_DAYS == 30
+    assert worker_health_ops.SERVICE_TOKEN_EXPIRY_NOTE_DAYS == 60
+
+
+def test_collector_carries_the_token_expiry_counts(monkeypatch):
+    from swagger_server.database import worker_health_ops
+
+    for name in ("job_queue_health", "email_outbox_health", "domain_events_health"):
+        monkeypatch.setattr(worker_health_ops, name, lambda session=None: {})
+    monkeypatch.setattr(
+        worker_health_ops,
+        "replica_health",
+        lambda stale_seconds=None, session=None: {
+            "replicas": [],
+            "leader": None,
+            "replica_count": 0,
+        },
+    )
+    counts = {
+        "expiring_within_30_days": 1,
+        "expiring_within_60_days": 2,
+        "expired_unrevoked": 3,
+    }
+    monkeypatch.setattr(
+        worker_health_ops, "service_tokens_health", lambda session=None: counts
+    )
+
+    health = worker_health_ops.collect_worker_health(session=object())
+
+    assert health["service_tokens"] == counts
+
+
+def _call_health_controller(monkeypatch, health, indent=0):
+    """Run the real ``admin_worker_health_get`` body, DB-free.
+
+    Only the collector and the caller's identity are stubbed: the model
+    filling, the ``preserve_none`` choice and the serializer are the
+    controller's own, so a line deleted from it shows up here.
+    """
+    from types import SimpleNamespace
+
+    from flask import Flask
+
+    from swagger_server.response_code import admin_worker_controller as controller
+    from swagger_server.response_code import cors_response as cors_module
+
+    monkeypatch.setattr(controller, "collect_worker_health", lambda: health)
+    monkeypatch.setattr(
+        controller,
+        "get_person_by_login_claims",
+        lambda: (SimpleNamespace(is_facility_operator=lambda: True), "cookie"),
+    )
+    monkeypatch.setattr(cors_module, "_INDENT", indent)
+
+    with Flask(__name__).test_request_context("/admin/worker/health"):
+        response = controller.admin_worker_health_get.__wrapped__()
+    assert response.status_code == 200, response.data
+    return json.loads(response.data)["results"][0]
+
+
+def test_controller_puts_the_token_counts_on_the_wire(monkeypatch):
+    counts = {
+        "expiring_within_30_days": 1,
+        "expiring_within_60_days": 2,
+        "expired_unrevoked": 3,
+    }
+
+    result = _call_health_controller(monkeypatch, _health(service_tokens=counts))
+
+    assert result["service_tokens"] == counts
+
+
+def test_controller_sends_zero_token_counts_as_zeros(monkeypatch):
+    """0 is the healthy reading: it must reach the wire as 0 in compact
+    (INDENT=0) JSON, not as a missing key or a missing block."""
+    result = _call_health_controller(monkeypatch, _health())
+
+    assert result["service_tokens"] == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 0,
+        "expired_unrevoked": 0,
+    }
+
+
+def test_controller_keeps_load_bearing_nulls_in_compact_json(monkeypatch):
+    """The controller's own ``preserve_none=True``, not a copy of it.
+
+    test_compact_worker_health_response_preserves_load_bearing_nulls proves
+    what ``cors_200`` does when asked; this proves the controller asks.
+    """
+    result = _call_health_controller(monkeypatch, _health(leader=None))
+
+    assert "leader" in result and result["leader"] is None
+    assert result["email_outbox"]["oldest_pending_age_seconds"] is None
+    assert result["domain_events"]["oldest_undispatched_age_seconds"] is None
+
+
+def test_spec_declares_the_token_expiry_counts():
+    import yaml
+
+    spec = yaml.safe_load(
+        (
+            _REPO_ROOT / "server" / "swagger_server" / "swagger" / "swagger.yaml"
+        ).read_text()
+    )
+    schemas = spec["components"]["schemas"]
+
+    assert schemas["admin_worker_health_one"]["properties"]["service_tokens"] == {
+        "$ref": "#/components/schemas/admin_worker_health_service_tokens"
+    }
+    assert schemas["admin_worker_health_service_tokens"]["properties"] == {
+        "expiring_within_30_days": {"type": "integer"},
+        "expiring_within_60_days": {"type": "integer"},
+        "expired_unrevoked": {"type": "integer"},
+    }
 
 
 # ---------------------------------------------------------------------------

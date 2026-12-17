@@ -258,6 +258,9 @@ def auth_world(request):
             # storage_operator row is the one token arm of people_get
             "services": _mint_managed(EnumServiceTokenClass.services, 6),
             "storage_operator": _mint_managed(EnumServiceTokenClass.storage_operator, 7),
+            # 18-1: a live, unscoped bastion row -- valid on bastionkeys_get
+            # and worth nothing anywhere else
+            "bastion": _mint_managed(EnumServiceTokenClass.bastion, 8),
         }
         # the row uuids, for the AUTHN audit-line pins (17d-4)
         managed_uuids = {
@@ -1828,3 +1831,138 @@ def test_the_uis_403_stream_consumer_shape_ab(auth_world, monkeypatch):
     for label, got in (("legacy", legacy), ("pilot", pilot)):
         assert len(got) == 1, (label, got)
         assert got[0].startswith("AUTHN static-token accepted: class=services "), (label, got)
+
+
+# --- (f) 18-1: a bastion token on a read it does not gate --------------------
+
+# W1d made `bastion` an accepted class on ONE operation (bastionkeys_get,
+# through secret_required). Everywhere else the class stays out of
+# _BEARER_TOKEN_CLASSES, so a live bastion token must be worth exactly what
+# no credential is worth.
+#
+#   * optional-auth reads (projects_get, projects_uuid_get: no runtime gate,
+#     the handler resolves claims leniently -- vouch_utils
+#     token_get_custom_claims / fabric_api _lenient_bearer_identity): the
+#     credential degrades to the anonymous tier and the public answer is
+#     served;
+#   * a strict cookie-or-bearer read (people_uuid_get): the anonymous answer
+#     there is the 401, and the bastion token gets the same one.
+#
+# (path, anonymous status, stacks). projects_get is not ported: the pilot app
+# has no such route, so that cell is Connexion's alone.
+_BOTH = ("legacy", "pilot")
+_BASTION_ELSEWHERE_CELLS = [
+    pytest.param(
+        "/projects/" + fixture.PROJECT_P1_UUID,
+        200,
+        _BOTH,
+        id="projects_uuid_get/optional-auth",
+    ),
+    pytest.param(
+        "/projects?limit=5", 200, ("legacy",), id="projects_get/optional-auth"
+    ),
+    pytest.param(_D3_U + _D3_RICH, 401, _BOTH, id="people_uuid_get/strict-gate"),
+]
+
+
+class _AuthnEverything(logging.Handler):
+    """Every AUTHN line the metricsLogger writes: accepted AND rejected."""
+
+    def __init__(self):
+        super().__init__(level=logging.INFO)
+        self.lines = []
+
+    def emit(self, record):
+        message = record.getMessage()
+        if message.startswith("AUTHN"):
+            self.lines.append(message)
+
+
+@contextmanager
+def _every_authn_line():
+    from swagger_server.api_logger import metricsLogger
+
+    capture = _AuthnEverything()
+    metricsLogger.addHandler(capture)
+    try:
+        yield capture.lines
+    finally:
+        metricsLogger.removeHandler(capture)
+
+
+def _same_answer(got, anonymous):
+    """Status, contract headers and body (personnel ordering excepted)."""
+    if got[0] != anonymous[0]:
+        return False
+    if golden.contract_headers(got[1]) != golden.contract_headers(anonymous[1]):
+        return False
+    return got[2] == anonymous[2] or _normalize_personnel_order(
+        got[2].decode("utf-8")
+    ) == _normalize_personnel_order(anonymous[2].decode("utf-8"))
+
+
+def _bastion_last_used_at(world):
+    from swagger_server.database.db import db
+    from swagger_server.database.models.service_tokens import ServiceToken
+
+    with world.flask_app.app_context():
+        db.session.rollback()
+        row = ServiceToken.query.filter_by(
+            uuid=world.managed_uuids["bastion"]
+        ).one()
+        return row.revoked_at, row.expires_on, row.last_used_at
+
+
+@pytest.mark.parametrize("path, expected, stacks", _BASTION_ELSEWHERE_CELLS)
+def test_a_bastion_token_is_the_anonymous_caller_off_its_one_operation(
+    auth_world, monkeypatch, path, expected, stacks
+):
+    """On each stack the response to a LIVE bastion bearer is the response
+    to no credential at all -- status, contract headers, body -- and the
+    token leaves no trace of acceptance: zero `AUTHN ... accepted` lines,
+    zero `last_used_at` stamp attempts, and the column itself still NULL
+    after an unpatched round of requests.
+
+    The rejection line is asserted too, because it is what makes the rest
+    meaningful: `reason=class-bastion-not-bearer` is written only after the
+    row was found, its hash verified and its revocation and expiry checked.
+    Without it, an unknown token would pass this test just as well."""
+    token = "Bearer " + auth_world.managed["bastion"]
+    get = {
+        "legacy": lambda authorization=None: _connexion_get(
+            auth_world.connexion_client, path, authorization=authorization
+        ),
+        "pilot": lambda authorization=None: _pilot_get(
+            auth_world.pilot_client, path, authorization=authorization
+        ),
+    }
+    token_id = auth_world.managed["bastion"].split("_")[1]
+    rejection = (
+        "AUTHN managed-token rejected: reason=class-bastion-not-bearer "
+        "token_id={0} path={1}".format(token_id, path.split("?")[0])
+    )
+    assert _bastion_last_used_at(auth_world) == (None, None, None)
+    anonymous = {stack: get[stack]() for stack in stacks}
+    answers, authn = {}, {}
+    with _count_last_used_stamps(monkeypatch) as calls, _every_authn_line() as lines:
+        for stack in stacks:
+            del lines[:]
+            answers[stack] = get[stack](token)
+            authn[stack] = list(lines)
+        stamps = {k: list(v) for k, v in calls.items()}
+    for stack in stacks:
+        got, anon = answers[stack], anonymous[stack]
+        assert anon[0] == expected, (stack, anon[0], anon[2][:300])
+        assert _same_answer(got, anon), (stack, got[0], got[2][:300], anon[2][:300])
+        assert not [line for line in authn[stack] if "accepted" in line], (
+            stack,
+            authn[stack],
+        )
+        assert authn[stack] and set(authn[stack]) == {rejection}, (stack, authn[stack])
+    assert stamps == {"legacy": [], "pilot": []}, stamps
+
+    # and with nothing patched: the row's column does not move on either stack
+    monkeypatch.undo()
+    for stack in stacks:
+        assert get[stack](token)[0] == expected, stack
+    assert _bastion_last_used_at(auth_world) == (None, None, None)

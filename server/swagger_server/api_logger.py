@@ -31,6 +31,15 @@ import time
 logging.Formatter.converter = time.gmtime
 logging.config.fileConfig(os.path.dirname(os.path.abspath(__file__)) + '/logging.ini')
 
+# Connexion's request decorators log the full request URL -- query string
+# included, so `?secret=` on /bastionkeys -- at DEBUG, and at ERROR on a
+# schema failure. logging.ini sends the root logger to the console at DEBUG.
+# They were silent only because fileConfig disables the loggers that already
+# exist, and the served app happens to import connexion first; any process
+# that imports this module first had them live. Make the silence explicit,
+# so it holds in either order: every connexion.* logger inherits this level.
+logging.getLogger('connexion').setLevel(logging.CRITICAL)
+
 # create logger
 consoleLogger = logging.getLogger('consoleLogger')
 metricsLogger = logging.getLogger('metricsLogger')

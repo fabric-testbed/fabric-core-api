@@ -14,13 +14,13 @@ class AdminServiceTokensPost(Model):
 
     Do not edit the class manually.
     """
-    def __init__(self, allowed_operations: List[str]=None, expires_on: datetime=None, name: str=None, token_class: str=None):  # noqa: E501
+    def __init__(self, allowed_operations: List[str]=None, expires_on: str=None, name: str=None, token_class: str=None):  # noqa: E501
         """AdminServiceTokensPost - a model defined in Swagger
 
         :param allowed_operations: The allowed_operations of this AdminServiceTokensPost.  # noqa: E501
         :type allowed_operations: List[str]
         :param expires_on: The expires_on of this AdminServiceTokensPost.  # noqa: E501
-        :type expires_on: datetime
+        :type expires_on: str
         :param name: The name of this AdminServiceTokensPost.  # noqa: E501
         :type name: str
         :param token_class: The token_class of this AdminServiceTokensPost.  # noqa: E501
@@ -28,7 +28,7 @@ class AdminServiceTokensPost(Model):
         """
         self.swagger_types = {
             'allowed_operations': List[str],
-            'expires_on': datetime,
+            'expires_on': str,
             'name': str,
             'token_class': str
         }
@@ -77,22 +77,24 @@ class AdminServiceTokensPost(Model):
         self._allowed_operations = allowed_operations
 
     @property
-    def expires_on(self) -> datetime:
+    def expires_on(self) -> str:
         """Gets the expires_on of this AdminServiceTokensPost.
 
+        when the token stops authenticating. An RFC3339 date-time with an explicit offset or Z (YYYY-MM-DDThh:mm:ss, an optional fraction, then Z or +hh:mm or -hh:mm), in the future and no more than 730 days from now; stored in UTC. Anything else is refused with a 400. Omit it for a token that does not expire. Declared without format date-time so that the handler, not the generated model, parses the value  # noqa: E501
 
         :return: The expires_on of this AdminServiceTokensPost.
-        :rtype: datetime
+        :rtype: str
         """
         return self._expires_on
 
     @expires_on.setter
-    def expires_on(self, expires_on: datetime):
+    def expires_on(self, expires_on: str):
         """Sets the expires_on of this AdminServiceTokensPost.
 
+        when the token stops authenticating. An RFC3339 date-time with an explicit offset or Z (YYYY-MM-DDThh:mm:ss, an optional fraction, then Z or +hh:mm or -hh:mm), in the future and no more than 730 days from now; stored in UTC. Anything else is refused with a 400. Omit it for a token that does not expire. Declared without format date-time so that the handler, not the generated model, parses the value  # noqa: E501
 
         :param expires_on: The expires_on of this AdminServiceTokensPost.
-        :type expires_on: datetime
+        :type expires_on: str
         """
 
         self._expires_on = expires_on

@@ -11,7 +11,7 @@ What it does
 ------------
 1. Loads swagger.yaml and auth_policy.yaml (PyYAML).
 2. Inserts components.securitySchemes (C4 block).
-3. Bumps info.version -> 2.0.0-beta.1 (to match code __API_VERSION__).
+3. Bumps info.version -> 2.0.0-beta.2 (to match code __API_VERSION__).
 4. For each operation whose operationId is in the policy:
      - sets `security` per the accepts->security rule (C4),
      - sets `x-fabric-authz` per the policy->extension mapping (C3),
@@ -37,7 +37,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SWAGGER_PATH = REPO_ROOT / "server" / "swagger_server" / "swagger" / "swagger.yaml"
 POLICY_PATH = REPO_ROOT / "server" / "swagger_server" / "auth_policy.yaml"
 
-API_VERSION = "2.0.0-beta.1"
+API_VERSION = "2.0.0-beta.2"
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 
@@ -55,10 +55,36 @@ SECURITY_SCHEMES = {
         "scheme": "bearer",
         "bearerFormat": "JWT",
     },
+    # W1d dual-accept window (decision W1d-4): a managed `bastion`-class
+    # service token as a bearer, beside the legacy query secret. There is no
+    # header-secret transport. OpenAPI 3.0 has no `deprecated` field on a
+    # Security Scheme Object, so the deprecation is the `x-deprecated`
+    # extension plus the description; the `secret` parameter itself carries the
+    # native `deprecated: true`. BastionSecret goes at the removal release.
+    "BastionBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "fabt",
+        "description": (
+            "Managed service token of class `bastion` "
+            "(`fabt_<token_id>_<secret>`). Accepted on `bastionkeys_get` only. "
+            "The header must be exactly `Authorization: Bearer fabt_...`, "
+            "with that capitalisation: a lowercase `bearer` scheme, or any "
+            "other variation, is a 401. A `fabt_` credential is decided on "
+            "its own, so a `secret` query parameter on the same request is "
+            "not considered: a rejected token is a 401 even beside a correct "
+            "secret."
+        ),
+    },
     "BastionSecret": {
         "type": "apiKey",
         "in": "query",
         "name": "secret",
+        "description": (
+            "Deprecated: legacy bastion shared secret in the query string. "
+            "Use BastionBearer. Removed once no client sends it."
+        ),
+        "x-deprecated": True,
     },
 }
 
@@ -269,7 +295,7 @@ def validate(new_doc, original_doc):
         errors.append(f"info.version != {API_VERSION}")
 
     schemes = new_doc.get("components", {}).get("securitySchemes", {})
-    if set(schemes) != {"VouchSession", "FabricBearer", "BastionSecret"}:
+    if set(schemes) != {"VouchSession", "FabricBearer", "BastionBearer", "BastionSecret"}:
         errors.append(f"securitySchemes mismatch: {sorted(schemes)}")
 
     # counts unchanged

@@ -29,15 +29,17 @@ COMMENT_LENGTH = 100
 
 
 @secret_required
-def bastionkeys_get(secret, since_date):  # noqa: E501
+def bastionkeys_get(since_date, secret=None):  # noqa: E501
     """Get active SSH Keys
 
     Get active SSH Keys # noqa: E501
 
-    :param secret: unique secret token
-    :type secret: dict | bytes
     :param since_date: starting date to search from
     :type since_date: str
+    :param secret: deprecated legacy shared secret; optional since W1d (a
+        managed bastion bearer token replaces it). Verified by
+        @secret_required, never read here.
+    :type secret: str
 
     :rtype: Bastionkeys
     """

@@ -184,11 +184,12 @@ services:
     # Pinned to an exact release, not the floating `nginx:1`: a floating tag
     # resolves only when a tier pulls, so all three tiers sat on 1.31.0 for six
     # months and were in scope for CVE-2026-123007 / -123633 (HTTP/2; fixed in
-    # 1.31.9; the fleet moved to 1.31.10 on 2026-12-02). Bump this line
+    # 1.31.9; the fleet moved to 1.31.10 on 2026-12-02, and 1.31.11 fixes
+    # CVE-2026-141132, ngx_http_core_module). Bump this line
     # deliberately, then on each tier: save
     # `docker logs api-nginx` (a recreate wipes it), pull, and
     # `docker compose up -d --no-deps nginx` -- a reload keeps the old binary.
-    image: nginx:1.31.10
+    image: nginx:1.31.11
     container_name: api-nginx
     logging: *container-logging
     networks:

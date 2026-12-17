@@ -8,11 +8,11 @@ info:
   license:
     name: MIT
     url: https://opensource.org/licenses/mit-license.html
-  version: 2.0.0-beta.1
+  version: 2.0.0-beta.2
 servers:
 - url: https://127.0.0.1:8443
   description: local development server (nginx)
-- url: https://virtserver.swaggerhub.com/MICHAELJSTEALEY/fabric-core-api/2.0.0-beta.1
+- url: https://virtserver.swaggerhub.com/MICHAELJSTEALEY/fabric-core-api/2.0.0-beta.2
   description: SwaggerHub API Auto Mocking
 tags:
 - name: admin
@@ -1507,10 +1507,12 @@ paths:
       tags:
       - admin
       summary: Rotate a managed Service Token by UUID
-      description: Rotate a managed Service Token by UUID (replaces the credential; the new plaintext token is returned only in this response; the prior credential stops verifying immediately)
+      description: Rotate a managed Service Token by UUID (replaces the credential; the new plaintext token is returned only in this response; the prior credential stops verifying immediately). An optional body may set a new expires_on in the same step, which also renews a token that has expired but is not revoked; without it the expiry is left as it is
       operationId: admin_service_tokens_uuid_rotate_post
       parameters:
       - *id005
+      requestBody:
+        $ref: '#/components/requestBodies/payload_admin_service_tokens_rotate_post'
       responses:
         '200':
           description: OK
@@ -5597,8 +5599,9 @@ paths:
       parameters:
       - name: secret
         in: query
-        description: unique secret token
-        required: true
+        description: 'Deprecated: legacy bastion shared secret. Send a managed bastion token as `Authorization: Bearer` instead (BastionBearer).'
+        required: false
+        deprecated: true
         style: form
         explode: true
         schema:
@@ -5652,6 +5655,7 @@ paths:
                 $ref: '#/components/schemas/status_500_internal_server_error'
       x-openapi-router-controller: swagger_server.controllers.sshkeys_controller
       security:
+      - BastionBearer: []
       - BastionSecret: []
       x-fabric-authz:
         anonymous: false
@@ -6521,10 +6525,17 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    BastionBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: fabt
+      description: 'Managed service token of class `bastion` (`fabt_<token_id>_<secret>`). Accepted on `bastionkeys_get` only. The header must be exactly `Authorization: Bearer fabt_...`, with that capitalisation: a lowercase `bearer` scheme, or any other variation, is a 401. A `fabt_` credential is decided on its own, so a `secret` query parameter on the same request is not considered: a rejected token is a 401 even beside a correct secret.'
     BastionSecret:
       type: apiKey
       in: query
       name: secret
+      description: 'Deprecated: legacy bastion shared secret in the query string. Use BastionBearer. Removed once no client sends it.'
+      x-deprecated: true
   schemas:
     announcements:
       type: object
@@ -7685,6 +7696,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/admin_worker_health_replica'
+        service_tokens:
+          $ref: '#/components/schemas/admin_worker_health_service_tokens'
     admin_worker_health_replica:
       type: object
       properties:
@@ -7747,6 +7760,15 @@ components:
           type: number
           nullable: true
         undispatched:
+          type: integer
+    admin_worker_health_service_tokens:
+      type: object
+      properties:
+        expiring_within_30_days:
+          type: integer
+        expiring_within_60_days:
+          type: integer
+        expired_unrevoked:
           type: integer
     admin_tasks:
       type: object
@@ -8198,16 +8220,25 @@ components:
           minItems: 1
           items:
             type: string
-          description: operationIds this token may call (omit for class-default privileges); an id not in the spec never matches, so typos fail closed
+          description: operationIds this token may call. Omit the property for class-default privileges (an explicit null is refused with a 400). An entry that is not a known operationId, or that is not granted to the token_class, is refused at creation with a 400 that names it
         expires_on:
           type: string
-          format: date-time
+          description: when the token stops authenticating. An RFC3339 date-time with an explicit offset or Z (YYYY-MM-DDThh:mm:ss, an optional fraction, then Z or +hh:mm or -hh:mm), in the future and no more than 730 days from now; stored in UTC. Anything else is refused with a 400. Omit it for a token that does not expire. Declared without format date-time so that the handler, not the generated model, parses the value
         name:
           type: string
           minLength: 1
         token_class:
           type: string
           enum: *id007
+    admin_service_tokens_rotate_post:
+      type: object
+      description: Optional. Send no body at all, or a JSON object with Content-Type application/json. A body with any other content type (or none) is refused with a 415, and a JSON body that is not an object (null included) with a 400; in both cases nothing is rotated. The schema is nullable only so that a request without a body validates
+      nullable: true
+      additionalProperties: false
+      properties:
+        expires_on:
+          type: string
+          description: new expiry for the token, checked as at creation. An RFC3339 date-time with an explicit offset or Z (YYYY-MM-DDThh:mm:ss, an optional fraction, then Z or +hh:mm or -hh:mm), in the future and no more than 730 days from now; stored in UTC. Anything else is refused with a 400 and nothing is rotated. Omit it to leave the expiry unchanged; an explicit null is refused with a 400. Declared without format date-time so that the handler, not the generated model, parses the value
     admin_tasks_patch:
       type: object
       properties:
@@ -9126,8 +9157,9 @@ components:
     secret:
       name: secret
       in: query
-      description: unique secret token
-      required: true
+      description: 'Deprecated: legacy bastion shared secret. Send a managed bastion token as `Authorization: Bearer` instead (BastionBearer).'
+      required: false
+      deprecated: true
       style: form
       explode: true
       schema:
@@ -9313,6 +9345,13 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/admin_service_tokens_post'
+    payload_admin_service_tokens_rotate_post:
+      description: Optionally set a new expiry while rotating a managed Service Token
+      required: false
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/admin_service_tokens_rotate_post'
     payload_admin_tasks_patch:
       description: Update a Task Definition
       content:

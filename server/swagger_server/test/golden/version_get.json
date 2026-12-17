@@ -1,5 +1,5 @@
 {
-  "body": "{\n  \"results\": [\n    {\n      \"reference\": \"https://github.com/fabric-testbed/fabric-core-api\",\n      \"version\": \"2.0.0-beta.1\"\n    }\n  ],\n  \"size\": 1,\n  \"status\": 200,\n  \"type\": \"version\"\n}",
+  "body": "{\n  \"results\": [\n    {\n      \"reference\": \"https://github.com/fabric-testbed/fabric-core-api\",\n      \"version\": \"2.0.0-beta.2\"\n    }\n  ],\n  \"size\": 1,\n  \"status\": 200,\n  \"type\": \"version\"\n}",
   "dataset": "step17f2-quotas-fixture-v8",
   "headers": {
     "access-control-allow-credentials": "true",
@@ -13,6 +13,6 @@
   "indent": "0",
   "operationId": "version_get",
   "path": "/version",
-  "raw_body": "{\"results\": [{\"reference\": \"https://github.com/fabric-testbed/fabric-core-api\", \"version\": \"2.0.0-beta.1\"}], \"size\": 1, \"status\": 200, \"type\": \"version\"}",
+  "raw_body": "{\"results\": [{\"reference\": \"https://github.com/fabric-testbed/fabric-core-api\", \"version\": \"2.0.0-beta.2\"}], \"size\": 1, \"status\": 200, \"type\": \"version\"}",
   "status_code": 200
 }

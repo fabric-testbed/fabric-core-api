@@ -14,9 +14,12 @@ from swagger_server.response_code.auth_cache_utils import (
 from swagger_server.response_code.cors_response import cors_401
 from swagger_server.response_code.static_tokens import (
     _constant_time_equals,
+    audit_bastion_accepted,
     audit_static_token,
     managed_token_operation_allowed,
+    presents_managed_token,
     record_managed_token_use,
+    resolve_bastion_token,
     resolve_static_token,
 )
 from swagger_server.response_code.vouch_utils import (
@@ -57,8 +60,34 @@ def login_required(f):
 
 
 def secret_required(f):
+    """The bastion gate (W1d dual-accept).
+
+    1. An Authorization header presenting a managed ``fabt_`` token is decided
+       on the managed record alone: accepted only as a valid, unexpired,
+       unrevoked ``bastion``-class token allowed ``bastionkeys_get``; anything
+       else is a terminal 401. It is never compared to SSH_KEY_SECRET and
+       never falls through to ``?secret=``, even beside a correct one.
+    2. Otherwise the legacy ``?secret=`` comparison, unchanged. Any other
+       Authorization header is ignored here, as it always was.
+
+    Each acceptance writes one ``AUTHN bastion accepted: transport=...`` line
+    to the metrics log; the managed line also records whether a ``secret``
+    query parameter was present (``query_secret=``). A rejection logs its reason only: the managed path
+    through ``AUTHN managed-token rejected: reason=``, the query path on the
+    console as before. No line carries a credential.
+    """
     @wraps(f)
     def decorated_function(*args, **kwargs):
+        authorization = request.headers.get('Authorization')
+        if presents_managed_token(authorization):
+            record = resolve_bastion_token(authorization)
+            if record is None:
+                details = 'Secret required: invalid bastion token'
+                consoleLogger.info("secret_required(): {0}".format(details))
+                return cors_401(details=details)
+            record_managed_token_use(record)
+            audit_bastion_accepted('managed', token_uuid=record.uuid)
+            return f(*args, **kwargs)
         try:
             secret = request.args.get('secret')
         except Exception as exc:
@@ -66,10 +95,12 @@ def secret_required(f):
             consoleLogger.info("secret_required(): {0}".format(details))
             return cors_401(details=details)
         if not _constant_time_equals(secret, os.getenv('SSH_KEY_SECRET')):
-            details = 'Secret required: incorrect secret provided'
+            details = 'Secret required: incorrect secret provided' if secret \
+                else 'Secret required: no credential provided'
             consoleLogger.info("secret_required(): {0}".format(details))
             return cors_401(details=details)
 
+        audit_bastion_accepted('query')
         return f(*args, **kwargs)
 
     return decorated_function

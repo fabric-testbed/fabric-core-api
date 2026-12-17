@@ -1,7 +1,13 @@
 import os
+import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
+
+from connexion.exceptions import UnsupportedMediaTypeProblem
+from flask import request
+from sqlalchemy import func
+from sqlalchemy.exc import SQLAlchemyError
 
 from swagger_server.api_logger import consoleLogger, metricsLogger
 from swagger_server.database.db import db
@@ -37,7 +43,11 @@ from swagger_server.response_code.cors_response import (
 )
 from swagger_server.response_code.decorators import login_or_token_required
 from swagger_server.response_code.people_utils import get_person_by_login_claims
-from swagger_server.response_code.static_tokens import token_sha256
+from swagger_server.response_code.static_tokens import (
+    allowed_operations_violations,
+    allowed_operations_well_formed,
+    token_sha256,
+)
 from swagger_server.response_code.vouch_utils import IdSourceEnum
 
 # Constants
@@ -55,6 +65,27 @@ _PERMISSION_DETAILS = (
 )
 
 _TOKEN_CLASS_NAMES = tuple(m.name for m in EnumServiceTokenClass)
+
+# The furthest ahead a caller may set expires_on, on create and on rotate,
+# measured from now() on the database clock. W1d-6 issues tokens for one year;
+# two leaves room to renew early. swagger.yaml states the same number in the
+# description of both expires_on properties (pinned by a test).
+_EXPIRES_ON_MAX_DAYS = 730
+
+# RFC 3339 section 5.6 date-time, nothing else: full date, "T", full time with
+# seconds, optional fraction, and an explicit "Z" or numeric offset. ASCII
+# digits only ([0-9], not \d), matched with fullmatch (no trailing newline).
+_RFC3339_DATE_TIME = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})"
+    r"[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]+))?"
+    r"(?:[Zz]|([+-])([0-9]{2}):([0-9]{2}))"
+)
+# The longest value worth reading: nine fractional digits and an offset is 35.
+_RFC3339_MAX_LENGTH = 64
+_EXPIRES_ON_FORM = (
+    "'expires_on' must be an RFC3339 date-time with an explicit offset or Z: "
+    "YYYY-MM-DDThh:mm:ss[.fraction] followed by Z or +hh:mm or -hh:mm"
+)
 
 
 def _guarded_service_token_update(item: ServiceToken, values: dict) -> bool:
@@ -75,6 +106,28 @@ def _reload_service_token(db_id: int) -> ServiceToken:
     return ServiceToken.query.filter_by(id=db_id).one()
 
 
+def _exception_for_log(exc: Exception) -> str:
+    """What may be logged about a failure of the create INSERT or the rotate
+    UPDATE. Both statements carry the new ``token_hash`` as a bound parameter.
+    SQLAlchemy's message for a failed statement includes the statement and
+    its parameters, and the driver's own message can quote the whole failing
+    row (a NOT NULL or CHECK violation does), so neither is logged: only the
+    kind of error, the SQLSTATE and the constraint, which hold no row data.
+    """
+    orig = getattr(exc, "orig", exc)
+    if not isinstance(exc, SQLAlchemyError) and not hasattr(orig, "pgcode"):
+        return str(exc)
+    parts = [type(exc).__name__]
+    if getattr(orig, "pgcode", None):
+        parts.append("sqlstate {0}".format(orig.pgcode))
+    constraint = getattr(getattr(orig, "diag", None), "constraint_name", None)
+    if constraint:
+        parts.append("constraint {0}".format(constraint))
+    return "{0} (statement, parameters and driver detail withheld)".format(
+        ", ".join(parts)
+    )
+
+
 def _is_human_facility_operator(api_user, id_source) -> bool:
     """Facility-operator authz restricted to human credentials (see above)."""
     return id_source in _HUMAN_ID_SOURCES and api_user.is_facility_operator()
@@ -89,6 +142,46 @@ def _mint_token() -> tuple:
 
 def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _parse_rfc3339_utc(value: str):
+    """Return the UTC instant a strict RFC 3339 date-time names, else None.
+
+    Not dateutil, which reads "28", "Sat" and "2030" as dates near today and
+    a missing offset as whatever the caller wants it to mean. A value that is
+    well formed but names no storable instant is None too: Feb 30, hour 24,
+    second 60 (datetime has no leap second), an offset of 24 hours or more,
+    or an instant outside year 1..9999 once the offset is applied. Fractional
+    seconds finer than a microsecond are cut, not rounded.
+    """
+    if len(value) > _RFC3339_MAX_LENGTH:
+        return None
+    match = _RFC3339_DATE_TIME.fullmatch(value)
+    if match is None:
+        return None
+    year, month, day, hour, minute, second = (int(g) for g in match.groups()[:6])
+    microsecond = int((match.group(7) or "")[:6].ljust(6, "0"))
+    offset = timedelta(0)
+    if match.group(8):
+        offset_hours, offset_minutes = int(match.group(9)), int(match.group(10))
+        if offset_hours > 23 or offset_minutes > 59:
+            return None
+        offset = timedelta(hours=offset_hours, minutes=offset_minutes)
+        if match.group(8) == "-":
+            offset = -offset
+    try:
+        local = datetime(
+            year, month, day, hour, minute, second, microsecond, tzinfo=timezone.utc
+        )
+        return local - offset
+    except (ValueError, OverflowError):
+        return None
+
+
+def _db_now() -> datetime:
+    """now() on the database clock, in UTC: the clock the row is stamped and
+    swept on, so the bound does not move with app/DB clock skew."""
+    return _as_utc(db.session.query(func.now()).scalar()).astimezone(timezone.utc)
 
 
 def _admin_service_tokens_one(item: ServiceToken, cls=AdminServiceTokensOne):
@@ -132,6 +225,77 @@ def _no_content_response(details: str):
     return cors_200(response_body=response)
 
 
+def _validate_expires_on(expires_on):
+    """Return a UTC expiry, None when absent, or an error string.
+
+    The one rule for a caller-supplied ``expires_on``: create and rotate both
+    go through it, so a rotate cannot store an expiry create would refuse.
+    Both generated models hand over the raw JSON string (neither property is
+    declared ``format: date-time``, which would make the generated model
+    parse it leniently first, and raise on what it could not parse). The
+    value must be a strict RFC 3339 date-time with an explicit offset; the
+    result is in UTC, in the future, and no more than
+    ``_EXPIRES_ON_MAX_DAYS`` ahead on the database clock. All of it is decided
+    here, before any write, so every accepted value can be written and read
+    back."""
+    if expires_on is None:
+        return None
+    parsed = _parse_rfc3339_utc(expires_on) if isinstance(expires_on, str) else None
+    if parsed is None:
+        return _EXPIRES_ON_FORM
+    now = _db_now()
+    if parsed <= now:
+        return "'expires_on' must be in the future"
+    if parsed > now + timedelta(days=_EXPIRES_ON_MAX_DAYS):
+        # Unbounded, a year-9999 value with a negative offset is stored as
+        # year 10000, which the driver cannot read back: the row is then a
+        # 500 on every read, and so is any list page that contains it.
+        return "'expires_on' must be no more than {0} days from now".format(
+            _EXPIRES_ON_MAX_DAYS
+        )
+    return parsed
+
+
+def _rotate_body_problem():
+    """Return ``(status, details)`` when the request carries a body that is
+    not a JSON object, else None. Read from the raw request, not from what
+    the generated controller parsed.
+
+    Rotate's body schema is nullable so that a bodiless request validates.
+    That also disarms Connexion's own 415, and the generated controller only
+    reads a body whose content type is JSON, so a form-encoded
+    ``{"expires_on": ...}`` (``curl -d`` without ``-H``) would arrive here as
+    "no body": the credential replaced, the expiry silently dropped. The rule
+    is: zero bytes, or a JSON object. Anything else is refused before any
+    write.
+
+    415 when the content type is not JSON (or missing): the answer Connexion
+    gives on every other body-taking operation, create included. 400 when the
+    content type is JSON and the body is not an object (``null``, an array, a
+    scalar, or text that does not parse).
+    """
+    has_body = bool(
+        request.get_data()
+        # a form or multipart body is consumed by the form parser before
+        # get_data() can see it
+        or request.form
+        or request.files
+        or (request.content_length or 0) > 0
+        # a chunked body has no Content-Length and WSGI may not expose it
+        or request.headers.get("Transfer-Encoding")
+    )
+    if not has_body:
+        return None
+    if not request.is_json:
+        return 415, (
+            "Invalid Content-type ({0}), expected JSON data: send the body as "
+            "application/json, or send no body".format(request.content_type or "")
+        )
+    if not isinstance(request.get_json(silent=True), dict):
+        return 400, "the request body must be a JSON object, or absent"
+    return None
+
+
 def _validate_post_body(body):
     """Return (name, token_class, allowed_operations, expires_on) or an error string."""
     if body is None:
@@ -143,23 +307,31 @@ def _validate_post_body(body):
         return "'token_class' must be one of {0}".format(list(_TOKEN_CLASS_NAMES))
     allowed_operations = body.allowed_operations
     if allowed_operations is not None:
-        if (
-            not isinstance(allowed_operations, list)
-            or not allowed_operations
-            or not all(isinstance(o, str) and o.strip() for o in allowed_operations)
-        ):
+        if not allowed_operations_well_formed(allowed_operations):
             return (
                 "'allowed_operations' must be a non-empty list of operationId "
                 "strings (omit it for class-default privileges)"
             )
         allowed_operations = [o.strip() for o in allowed_operations]
-    expires_on = body.expires_on
-    if expires_on is not None:
-        if not isinstance(expires_on, datetime):
-            return "'expires_on' must be an RFC3339 date-time"
-        expires_on = _as_utc(expires_on)
-        if expires_on <= datetime.now(timezone.utc):
-            return "'expires_on' must be in the future"
+        # A typo or an op the class is not granted would mint a token that
+        # silently fails closed on every call (W1d section 5 item 4).
+        unknown, not_granted = allowed_operations_violations(
+            body.token_class, allowed_operations
+        )
+        problems = []
+        if unknown:
+            problems.append("unknown operationIds {0}".format(unknown))
+        if not_granted:
+            problems.append(
+                "operationIds not granted to token_class '{0}' {1}".format(
+                    body.token_class, not_granted
+                )
+            )
+        if problems:
+            return "'allowed_operations' contains {0}".format("; ".join(problems))
+    expires_on = _validate_expires_on(body.expires_on)
+    if isinstance(expires_on, str):
+        return expires_on
     return name, body.token_class, allowed_operations, expires_on
 
 
@@ -220,7 +392,17 @@ def admin_service_tokens_post(body=None) -> AdminServiceTokensCreated:  # noqa: 
     api_user, id_source = get_person_by_login_claims()
     if not _is_human_facility_operator(api_user, id_source):
         return cors_403(details=_PERMISSION_DETAILS)
-    validated = _validate_post_body(body)
+    try:
+        validated = _validate_post_body(body)
+    except Exception as exc:
+        # auth_policy.yaml unreadable: mint nothing rather than an unchecked scope
+        details = (
+            "Oops! something went wrong with admin_service_tokens_post(): {0}".format(
+                exc
+            )
+        )
+        consoleLogger.error(details)
+        return cors_500(details=details)
     if isinstance(validated, str):
         details = "Admin Service Tokens POST: {0}".format(validated)
         consoleLogger.error(details)
@@ -252,7 +434,7 @@ def admin_service_tokens_post(body=None) -> AdminServiceTokensCreated:  # noqa: 
         db.session.rollback()
         details = (
             "Oops! something went wrong with admin_service_tokens_post(): {0}".format(
-                exc
+                _exception_for_log(exc)
             )
         )
         consoleLogger.error(details)
@@ -354,20 +536,33 @@ def admin_service_tokens_uuid_revoke_post(uuid: str) -> Status200OkNoContent:  #
 
 
 @login_or_token_required
-def admin_service_tokens_uuid_rotate_post(uuid: str) -> AdminServiceTokensCreated:  # noqa: E501
+def admin_service_tokens_uuid_rotate_post(uuid: str, body=None) -> AdminServiceTokensCreated:  # noqa: E501
     """Rotate a managed Service Token by UUID
 
     Rotate a managed Service Token by UUID (replaces the credential; the new plaintext token is
-    returned only in this response; the prior credential stops verifying immediately) # noqa: E501
+    returned only in this response; the prior credential stops verifying immediately). An optional
+    body may set a new expires_on in the same step, which also renews a token that has expired
+    but is not revoked; without it the expiry is left as it is # noqa: E501
 
     :param uuid: universally unique identifier
     :type uuid: str
+    :param body: Optionally set a new expiry while rotating a managed Service Token
+    :type body: dict | bytes
 
     :rtype: AdminServiceTokensCreated
     """
     api_user, id_source = get_person_by_login_claims()
     if not _is_human_facility_operator(api_user, id_source):
         return cors_403(details=_PERMISSION_DETAILS)
+    # Before the row is even read: a body that would be ignored must not
+    # reach the UPDATE below.
+    body_problem = _rotate_body_problem()
+    if body_problem is not None:
+        status, details = body_problem
+        consoleLogger.error("Admin Service Tokens rotate POST: {0}".format(details))
+        if status == 415:
+            raise UnsupportedMediaTypeProblem(detail=details)
+        return cors_400(details="Admin Service Tokens rotate POST: {0}".format(details))
     try:
         fab_token = ServiceToken.query.filter_by(uuid=uuid).one_or_none()
         if not fab_token:
@@ -380,18 +575,29 @@ def admin_service_tokens_uuid_rotate_post(uuid: str) -> AdminServiceTokensCreate
             )
             consoleLogger.error(details)
             return cors_400(details=details)
+        # Only expires_on is read from the body. An absent body, or one
+        # without expires_on, leaves the stored expiry alone.
+        expires_on = _validate_expires_on(
+            body.expires_on if body is not None else None
+        )
+        if isinstance(expires_on, str):
+            details = "Admin Service Tokens rotate POST: {0}".format(expires_on)
+            consoleLogger.error(details)
+            return cors_400(details=details)
         token_id, plaintext = _mint_token()
         token_db_id = fab_token.id
-        if not _guarded_service_token_update(
-            fab_token,
-            {
-                ServiceToken.last_used_at: None,
-                ServiceToken.modified: datetime.now(timezone.utc),
-                ServiceToken.modified_by_uuid: str(api_user.uuid),
-                ServiceToken.token_hash: token_sha256(plaintext),
-                ServiceToken.token_id: token_id,
-            },
-        ):
+        values = {
+            ServiceToken.last_used_at: None,
+            ServiceToken.modified: datetime.now(timezone.utc),
+            ServiceToken.modified_by_uuid: str(api_user.uuid),
+            ServiceToken.token_hash: token_sha256(plaintext),
+            ServiceToken.token_id: token_id,
+        }
+        if expires_on is not None:
+            # Same UPDATE as the new hash: there is no committed state with
+            # the new credential and the old expiry, or the reverse.
+            values[ServiceToken.expires_on] = expires_on
+        if not _guarded_service_token_update(fab_token, values):
             db.session.rollback()
             details = "Service Token with uuid = '{0}' changed concurrently; retry".format(uuid)
             consoleLogger.error(details)
@@ -407,7 +613,7 @@ def admin_service_tokens_uuid_rotate_post(uuid: str) -> AdminServiceTokensCreate
     except Exception as exc:
         db.session.rollback()
         details = "Oops! something went wrong with admin_service_tokens_uuid_rotate_post(): {0}".format(
-            exc
+            _exception_for_log(exc)
         )
         consoleLogger.error(details)
         return cors_500(details=details)

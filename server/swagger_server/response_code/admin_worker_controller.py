@@ -26,6 +26,9 @@ from swagger_server.models.admin_worker_health_job_queue import (
 from swagger_server.models.admin_worker_health_one import AdminWorkerHealthOne
 from swagger_server.models.admin_worker_health_outbox import AdminWorkerHealthOutbox
 from swagger_server.models.admin_worker_health_replica import AdminWorkerHealthReplica
+from swagger_server.models.admin_worker_health_service_tokens import (
+    AdminWorkerHealthServiceTokens,
+)
 from swagger_server.response_code.admin_tasks_controller import _rfc3339
 from swagger_server.response_code.cors_response import cors_200, cors_403, cors_500
 from swagger_server.response_code.decorators import login_or_token_required
@@ -80,6 +83,14 @@ def _domain_events(entry: dict) -> AdminWorkerHealthDomainEvents:
     return events
 
 
+def _service_tokens(entry: dict) -> AdminWorkerHealthServiceTokens:
+    tokens = AdminWorkerHealthServiceTokens()
+    tokens.expiring_within_30_days = entry["expiring_within_30_days"]
+    tokens.expiring_within_60_days = entry["expiring_within_60_days"]
+    tokens.expired_unrevoked = entry["expired_unrevoked"]
+    return tokens
+
+
 @login_or_token_required
 def admin_worker_health_get() -> AdminWorkerHealth:  # noqa: E501
     """Get worker and queue health
@@ -105,6 +116,7 @@ def admin_worker_health_get() -> AdminWorkerHealth:  # noqa: E501
         one.job_queue = _job_queue(health["job_queue"])
         one.email_outbox = _email_outbox(health["email_outbox"])
         one.domain_events = _domain_events(health["domain_events"])
+        one.service_tokens = _service_tokens(health["service_tokens"])
 
         response = AdminWorkerHealth()
         response.results = [one]

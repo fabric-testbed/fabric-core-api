@@ -12,7 +12,8 @@
 #   anonymous     — does an UNAUTHENTICATED request reach a SUCCESSFUL response?
 #                   INBODY ops reach the handler but return 401/403 in-body -> false.
 #   accepts       — ordered (OR-fallthrough) auth mechanisms a caller may present.
-#                   Vocabulary: VouchSession | FabricBearer | BastionSecret. [] = public.
+#                   Vocabulary: VouchSession | FabricBearer | BastionBearer |
+#                   BastionSecret (deprecated). [] = public.
 #   roles/ownership/token_classes — authz predicates enforced (decorator or in-body), or null.
 #   side_effects  — observed effects of the handler (governs async-read eligibility).
 #
@@ -283,7 +284,7 @@ operations:
     ownership: null
     token_classes: null
     side_effects: { calls_comanage: false, writes_database: true, sends_email: false }
-    notes: "cookie-or-bearer; in-body authz requires a human credential (vouch cookie or CM user token) with facility-operator role; every token class is rejected (403) - a service token must never mint, rotate, or revoke service tokens; 400 when revoked; replaces token_id+hash, plaintext returned once"
+    notes: "cookie-or-bearer; in-body authz requires a human credential (vouch cookie or CM user token) with facility-operator role; every token class is rejected (403) - a service token must never mint, rotate, or revoke service tokens; 400 when revoked; replaces token_id+hash, plaintext returned once; optional body sets a new expires_on in the same UPDATE (checked as at create), nothing else is read from it"
   admin_task_runs_get:
     path: /admin/task-runs
     method: get
@@ -434,12 +435,12 @@ operations:
     handler: response_code.sshkeys_controller.bastionkeys_get
     runtime_gate: "secret_required"
     anonymous: false
-    accepts: [BastionSecret]
+    accepts: [BastionBearer, BastionSecret]
     roles: null
     ownership: null
     token_classes: null
     side_effects: { calls_comanage: false, writes_database: false, sends_email: false }
-    notes: "legacy bastion shared secret in query string (migrate off query); pure read since step 9b — expired-key deactivation + garbage collection moved to the worker's ssh_key_maintenance task"
+    notes: "W1d dual-accept: a managed bastion-class service token as a bearer (decided on the managed record alone, never falls through), else the deprecated legacy shared secret in the query string. token_classes stays null: that field records the in-body IdSourceEnum grants of the API bearer classes, and the bastion class is granted by the gate itself and is not an API identity. Pure read since step 9b — expired-key deactivation + garbage collection moved to the worker's ssh_key_maintenance task"
   check_cookie_get:
     path: /check-cookie
     method: get

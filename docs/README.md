@@ -23,6 +23,10 @@ Response/Request Formatting
 - Response: [singleton - details for one item](./singleton.md)
 - Information: [http status codes](./status-codes.md)
 
+Authentication for services
+
+- [Service tokens](./service-tokens.md) - managed tokens for services that call the API: header form, expiry, rotation, and what a 401 or 429 means
+
 ## Overview
 
 ### announcements

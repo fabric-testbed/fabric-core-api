@@ -48,10 +48,22 @@ _LAST_USED_THROTTLE_DEFAULT = 3600
 
 
 def constant_time_equals(presented: str, expected: str) -> bool:
-    """Constant-time string comparison that fails closed."""
+    """Constant-time string comparison that fails closed.
+
+    Compared as UTF-8 bytes. hmac.compare_digest raises TypeError for a str
+    holding a non-ASCII character, which made a malformed credential a 500
+    before authentication; bytes of any content compare in constant time.
+    ``surrogatepass`` keeps the encode total (os.getenv yields lone surrogates
+    for undecodable bytes). Anything that is not a str is not a credential.
+    """
     if not presented or not expected:
         return False
-    return hmac.compare_digest(presented, expected)
+    if not isinstance(presented, str) or not isinstance(expected, str):
+        return False
+    return hmac.compare_digest(
+        presented.encode("utf-8", "surrogatepass"),
+        expected.encode("utf-8", "surrogatepass"),
+    )
 
 
 def _matching_static_token_class(presented: str, expected_prefix: str = ""):

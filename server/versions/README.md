@@ -4,6 +4,7 @@ Version changelog and migration information
 
 ## Table of Contents
 
+- [v2.0.0-beta.2](#v200-beta2) - released TBD (service-token migration, server side)
 - [v2.0.0-beta.1](#v200-beta1) - released TBD (first public 2.x pre-release)
 - [v1.11.8](#v1118) - released TBD (last 1.x release)
 - [v1.11.7](#v1117) - released TBD
@@ -21,6 +22,37 @@ Version changelog and migration information
 - [v1.4.1](#v141) - released 02/07/2023
 - [v1.4.0](#v140) - released 01/23/2023
 - [v1.3.0](#v130) - released 08/29/2022
+
+### <a name="v200-beta2"></a>v2.0.0-beta.2
+
+Deployed on: TBD
+
+Second 2.x pre-release: the server side of the service-token migration (W1d). Every service that calls Core API can now hold its own managed token, the bastion key endpoint included. **Schema change: no** - no migration is required. The static environment tokens and the `?secret=` query parameter are still accepted; both are deprecated and are removed in a later release. The guide for API consumers is [`docs/service-tokens.md`](../../docs/service-tokens.md).
+
+**Caller-visible changes from v2.0.0-beta.1**
+
+- bastion: `GET /bastionkeys` accepts a managed `bastion`-class token as `Authorization: Bearer fabt_...`, beside the legacy `?secret=`. A request that presents a `fabt_` credential is decided on that credential alone: it is never compared to `SSH_KEY_SECRET` and never falls through to `?secret=`. A `bastion` token authenticates no other operation. The spec gains a `BastionBearer` scheme, and `BastionSecret` is deprecated.
+- bastion: a request to `/bastionkeys` with no credential at all returns `401` (before: `400`, missing query parameter `secret`). `since_date` is still required and still a `400` when absent.
+- bastion and token operations: malformed requests that reached a `500` before authentication return `401`: a `Content-Type: application/json` on `GET /bastionkeys`, a non-ASCII `?secret=`, and a non-ASCII bearer on a token operation (both stacks).
+- service tokens: `POST /admin/service-tokens` returns `400`, naming each value, when `allowed_operations` holds an unknown operationId or one outside what the token class is granted in `auth_policy.yaml`. A `bastion` token takes only `["bastionkeys_get"]`, or no list. Before, a typo minted a token that failed on every call.
+- service tokens: `POST /admin/service-tokens/{uuid}/rotate` accepts an optional JSON body `{"expires_on": ...}`, so a token can be renewed. Without a body it behaves as before (new credential, expiry unchanged). A body that is not JSON returns `415` and a JSON body that is not an object returns `400`; neither replaces the credential.
+- service tokens: `expires_on`, on create and on rotate, must be a strict RFC 3339 date-time with an offset, in the future and at most 730 days ahead. It is stored in UTC.
+- health: `GET /admin/worker/health` reports `service_tokens.expiring_within_30_days` and `expiring_within_60_days` (the second includes the first), on the database clock.
+
+**Logging and configuration**
+
+- One audit line per accepted bastion request, never with the credential: `AUTHN bastion accepted: transport=managed uuid=<token uuid>` or `transport=query`. Rejections log the reason only.
+- Connexion's request loggers, which write the full URL (query string included), are set to `CRITICAL` explicitly. They were silent before only through import order.
+- `vouch/config.yml.template` defaults `logLevel` to `info`. At `debug` Vouch writes the request headers it validates, bearer tokens included, to its log.
+- `docker-compose.yml.template` pins `nginx:1.31.11` (CVE-2026-141132, `ngx_http_core_module`).
+- `env.template`: the environment tokens and `SSH_KEY_SECRET` must be ASCII. A non-ASCII token sent as a bearer never matches (401).
+
+**Deploy**
+
+- Rebuild the image and recreate the Connexion, FastAPI and worker containers. No migration, no seeding, no nginx configuration change for the token work.
+- Check a tier's own copies against the templates: `vouch/config.yml` should have `logLevel: info` (restart Vouch if it changes), and the compose file should pin `nginx:1.31.11` (pull, then recreate nginx; a reload keeps the old binary).
+- A managed token's requests count in the per-token rate-limit zone, which environment-token requests never entered. Compare a consumer's peak request rate with that zone before it switches (`docs/rate-limiting.md`).
+- Rollback is the previous image. Tokens minted on this release keep working on v2.0.0-beta.1, except a `bastion` token, which only this release accepts.
 
 ### <a name="v200-beta1"></a>v2.0.0-beta.1
 

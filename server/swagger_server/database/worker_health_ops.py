@@ -21,7 +21,13 @@ heartbeat freshness is: a caller's clock is not evidence about the database.
 
 Aggregates only. Per-row listing is W2's ``/admin/jobs`` — this must not grow
 into it.
+
+Step 18-1 adds one more thing that fails silently: a managed service token
+running out its ``expires_on``. Nothing else reports it before the consumer's
+first 401, so the counts ride along here (W1d §5 item 5).
 """
+
+from datetime import timedelta
 
 from sqlalchemy import func, select
 
@@ -32,6 +38,7 @@ from swagger_server.database.models.events import (
     EnumEmailOutboxStatus,
 )
 from swagger_server.database.models.job_queue import EnumJobStatus, JobQueue
+from swagger_server.database.models.service_tokens import ServiceToken
 from swagger_server.database.worker_heartbeat_ops import live_heartbeats
 
 # Statuses that mean "not finished with this yet". A backlog of these is the
@@ -43,6 +50,13 @@ EMAIL_OUTBOX_BACKLOG_STATUSES = (
     # failed rows remain live work: the drainer retries them after backoff.
     EnumEmailOutboxStatus.failed,
 )
+
+
+# The two warning horizons for a managed token's ``expires_on``. The same
+# numbers are the FINDING / note thresholds in scripts/tier-sweep.sh; the
+# sweep's SQL is in a shell string and cannot import these, so change both.
+SERVICE_TOKEN_EXPIRY_FINDING_DAYS = 30
+SERVICE_TOKEN_EXPIRY_NOTE_DAYS = 60
 
 
 def _session_or_default(session):
@@ -118,6 +132,60 @@ def domain_events_health(session=None) -> dict:
     }
 
 
+def service_token_expiry_stmt():
+    """Counts of live managed tokens inside each expiry horizon, and of
+    tokens that have expired without being revoked.
+
+    Live means not revoked and not already expired. The verifier applies the
+    same rule (``expires_on <= now`` is rejected), but on the app host's
+    clock (``static_tokens.py``); these counts use the database clock. The
+    two can differ by the skew between those clocks, so right at
+    ``expires_on`` a token can be counted live here and already be refused
+    there, or the reverse. A null ``expires_on`` never expires, so it is live
+    and inside neither horizon.
+
+    An expired, unrevoked token is the outage the two horizons warn about:
+    whatever still presents it is getting 401. It is counted on its own, at
+    any age, and is in neither horizon; revoking the token clears it. (The
+    sweep splits the same rows at 30 days into FINDING and note.)
+
+    Every comparison is against ``now()`` on the database, never a Python
+    datetime, so the counts agree with the sweep, which runs the same
+    comparisons in psql. The horizons are bound as intervals, which carry no
+    clock.
+    """
+    now = func.now()
+    live = ServiceToken.expires_on > now
+    return select(
+        func.count(ServiceToken.id).filter(
+            live,
+            ServiceToken.expires_on
+            < now + timedelta(days=SERVICE_TOKEN_EXPIRY_FINDING_DAYS),
+        ),
+        func.count(ServiceToken.id).filter(
+            live,
+            ServiceToken.expires_on
+            < now + timedelta(days=SERVICE_TOKEN_EXPIRY_NOTE_DAYS),
+        ),
+        func.count(ServiceToken.id).filter(ServiceToken.expires_on <= now),
+    ).where(ServiceToken.revoked_at.is_(None))
+
+
+def service_tokens_health(session=None) -> dict:
+    """Live managed tokens close to expiry, and expired ones never revoked.
+
+    The 60-day count is cumulative: it includes the tokens inside 30 days.
+    ``expired_unrevoked`` is in neither.
+    """
+    active = _session_or_default(session)
+    within_30, within_60, expired = active.execute(service_token_expiry_stmt()).one()
+    return {
+        "expiring_within_30_days": int(within_30 or 0),
+        "expiring_within_60_days": int(within_60 or 0),
+        "expired_unrevoked": int(expired or 0),
+    }
+
+
 def replica_health(stale_seconds=None, session=None) -> dict:
     """Fresh replicas and which one (if any) is leading with a live scheduler."""
     heartbeats = live_heartbeats(stale_seconds=stale_seconds, session=session)
@@ -148,6 +216,7 @@ def collect_worker_health(stale_seconds=None, session=None) -> dict:
     health["job_queue"] = job_queue_health(session=active)
     health["email_outbox"] = email_outbox_health(session=active)
     health["domain_events"] = domain_events_health(session=active)
+    health["service_tokens"] = service_tokens_health(session=active)
     return health
 
 

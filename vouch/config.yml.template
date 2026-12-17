@@ -13,7 +13,10 @@
 # =============================================================================
 
 vouch:
-    logLevel: debug
+    # Keep this at `info`. Nginx forwards every request's headers here through
+    # `auth_request /validate`, bearer tokens included, and at `debug` Vouch
+    # writes those headers and the IdP tokens to its log.
+    logLevel: info
 
     # Accept anyone who authenticates at CILogon (authorization is handled by
     # the portal app via /api/whoami, not at the proxy layer)

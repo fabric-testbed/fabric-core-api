@@ -10,6 +10,7 @@ from swagger_server.models.admin_worker_health_domain_events import AdminWorkerH
 from swagger_server.models.admin_worker_health_job_queue import AdminWorkerHealthJobQueue  # noqa: F401,E501
 from swagger_server.models.admin_worker_health_outbox import AdminWorkerHealthOutbox  # noqa: F401,E501
 from swagger_server.models.admin_worker_health_replica import AdminWorkerHealthReplica  # noqa: F401,E501
+from swagger_server.models.admin_worker_health_service_tokens import AdminWorkerHealthServiceTokens  # noqa: F401,E501
 from swagger_server import util
 
 
@@ -18,7 +19,7 @@ class AdminWorkerHealthOne(Model):
 
     Do not edit the class manually.
     """
-    def __init__(self, domain_events: AdminWorkerHealthDomainEvents=None, email_outbox: AdminWorkerHealthOutbox=None, job_queue: AdminWorkerHealthJobQueue=None, leader: str=None, replica_count: int=None, replicas: List[AdminWorkerHealthReplica]=None):  # noqa: E501
+    def __init__(self, domain_events: AdminWorkerHealthDomainEvents=None, email_outbox: AdminWorkerHealthOutbox=None, job_queue: AdminWorkerHealthJobQueue=None, leader: str=None, replica_count: int=None, replicas: List[AdminWorkerHealthReplica]=None, service_tokens: AdminWorkerHealthServiceTokens=None):  # noqa: E501
         """AdminWorkerHealthOne - a model defined in Swagger
 
         :param domain_events: The domain_events of this AdminWorkerHealthOne.  # noqa: E501
@@ -33,6 +34,8 @@ class AdminWorkerHealthOne(Model):
         :type replica_count: int
         :param replicas: The replicas of this AdminWorkerHealthOne.  # noqa: E501
         :type replicas: List[AdminWorkerHealthReplica]
+        :param service_tokens: The service_tokens of this AdminWorkerHealthOne.  # noqa: E501
+        :type service_tokens: AdminWorkerHealthServiceTokens
         """
         self.swagger_types = {
             'domain_events': AdminWorkerHealthDomainEvents,
@@ -40,7 +43,8 @@ class AdminWorkerHealthOne(Model):
             'job_queue': AdminWorkerHealthJobQueue,
             'leader': str,
             'replica_count': int,
-            'replicas': List[AdminWorkerHealthReplica]
+            'replicas': List[AdminWorkerHealthReplica],
+            'service_tokens': AdminWorkerHealthServiceTokens
         }
 
         self.attribute_map = {
@@ -49,7 +53,8 @@ class AdminWorkerHealthOne(Model):
             'job_queue': 'job_queue',
             'leader': 'leader',
             'replica_count': 'replica_count',
-            'replicas': 'replicas'
+            'replicas': 'replicas',
+            'service_tokens': 'service_tokens'
         }
         self._domain_events = domain_events
         self._email_outbox = email_outbox
@@ -57,6 +62,7 @@ class AdminWorkerHealthOne(Model):
         self._leader = leader
         self._replica_count = replica_count
         self._replicas = replicas
+        self._service_tokens = service_tokens
 
     @classmethod
     def from_dict(cls, dikt) -> 'AdminWorkerHealthOne':
@@ -64,14 +70,14 @@ class AdminWorkerHealthOne(Model):
 
         :param dikt: A dict.
         :type: dict
-        :return: The AdminWorkerHealthOne of this AdminWorkerHealthOne.  # noqa: E501
+        :return: The admin_worker_health_one of this AdminWorkerHealthOne.  # noqa: E501
         :rtype: AdminWorkerHealthOne
         """
         return util.deserialize_model(dikt, cls)
 
     @property
     def domain_events(self) -> AdminWorkerHealthDomainEvents:
-        """Gets the domain_events of this AdminWorkerHealthOne.  # noqa: E501
+        """Gets the domain_events of this AdminWorkerHealthOne.
 
 
         :return: The domain_events of this AdminWorkerHealthOne.
@@ -92,7 +98,7 @@ class AdminWorkerHealthOne(Model):
 
     @property
     def email_outbox(self) -> AdminWorkerHealthOutbox:
-        """Gets the email_outbox of this AdminWorkerHealthOne.  # noqa: E501
+        """Gets the email_outbox of this AdminWorkerHealthOne.
 
 
         :return: The email_outbox of this AdminWorkerHealthOne.
@@ -113,7 +119,7 @@ class AdminWorkerHealthOne(Model):
 
     @property
     def job_queue(self) -> AdminWorkerHealthJobQueue:
-        """Gets the job_queue of this AdminWorkerHealthOne.  # noqa: E501
+        """Gets the job_queue of this AdminWorkerHealthOne.
 
 
         :return: The job_queue of this AdminWorkerHealthOne.
@@ -134,7 +140,7 @@ class AdminWorkerHealthOne(Model):
 
     @property
     def leader(self) -> str:
-        """Gets the leader of this AdminWorkerHealthOne.  # noqa: E501
+        """Gets the leader of this AdminWorkerHealthOne.
 
 
         :return: The leader of this AdminWorkerHealthOne.
@@ -155,7 +161,7 @@ class AdminWorkerHealthOne(Model):
 
     @property
     def replica_count(self) -> int:
-        """Gets the replica_count of this AdminWorkerHealthOne.  # noqa: E501
+        """Gets the replica_count of this AdminWorkerHealthOne.
 
 
         :return: The replica_count of this AdminWorkerHealthOne.
@@ -176,7 +182,7 @@ class AdminWorkerHealthOne(Model):
 
     @property
     def replicas(self) -> List[AdminWorkerHealthReplica]:
-        """Gets the replicas of this AdminWorkerHealthOne.  # noqa: E501
+        """Gets the replicas of this AdminWorkerHealthOne.
 
 
         :return: The replicas of this AdminWorkerHealthOne.
@@ -194,3 +200,24 @@ class AdminWorkerHealthOne(Model):
         """
 
         self._replicas = replicas
+
+    @property
+    def service_tokens(self) -> AdminWorkerHealthServiceTokens:
+        """Gets the service_tokens of this AdminWorkerHealthOne.
+
+
+        :return: The service_tokens of this AdminWorkerHealthOne.
+        :rtype: AdminWorkerHealthServiceTokens
+        """
+        return self._service_tokens
+
+    @service_tokens.setter
+    def service_tokens(self, service_tokens: AdminWorkerHealthServiceTokens):
+        """Sets the service_tokens of this AdminWorkerHealthOne.
+
+
+        :param service_tokens: The service_tokens of this AdminWorkerHealthOne.
+        :type service_tokens: AdminWorkerHealthServiceTokens
+        """
+
+        self._service_tokens = service_tokens

@@ -16,21 +16,19 @@ from swagger_server import util
 from swagger_server.response_code import sshkeys_controller as rc
 
 
-def bastionkeys_get(secret, since_date):  # noqa: E501
+def bastionkeys_get(since_date, secret=None):  # noqa: E501
     """Get active SSH Keys
 
     Get active SSH Keys # noqa: E501
 
-    :param secret: unique secret token
-    :type secret: dict | bytes
     :param since_date: starting date to search from
     :type since_date: str
+    :param secret: unique secret token
+    :type secret: dict | bytes
 
     :rtype: Bastionkeys
     """
-    if connexion.request.is_json:
-        secret = str.from_dict(connexion.request.get_json())  # noqa: E501
-    return rc.bastionkeys_get(secret, since_date)
+    return rc.bastionkeys_get(since_date, secret)
 
 
 def sshkeys_get(person_uuid):  # noqa: E501

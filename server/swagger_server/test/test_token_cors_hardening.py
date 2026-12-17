@@ -329,3 +329,22 @@ def test_nginx_template_preflight_allows_authorization():
     ]
     assert line, "no Access-Control-Allow-Headers in the template"
     assert "Authorization" in line[0], line[0]
+
+
+def test_vouch_template_does_not_default_to_debug_logging():
+    """nginx sends every request's headers to vouch (`auth_request /validate`
+    forwards them), bearer credentials included -- since W1d that is the
+    managed bastion token on /bastionkeys too. At `debug` vouch writes request
+    headers and the IdP tokens to its log. The tiers have run `info` since
+    2026-09-15; the template must not hand a new deployment `debug`."""
+    import os
+
+    import yaml
+
+    path = os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "vouch", "config.yml.template"
+    )
+    with open(os.path.abspath(path), encoding="utf-8") as fh:
+        config = yaml.safe_load(fh)
+    assert config["vouch"]["logLevel"] == "info", config["vouch"]["logLevel"]
+    assert "testing" not in config["vouch"], "vouch.testing forces debug logging"

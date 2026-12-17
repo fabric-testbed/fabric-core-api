@@ -1,9 +1,11 @@
+import functools
 import hashlib
 import hmac
 import os
 import re
 from datetime import datetime, timedelta, timezone
 
+import yaml
 from flask import request
 from sqlalchemy import text
 
@@ -35,14 +37,41 @@ _MANAGED_TOKEN_RE = re.compile(r"^fabt_(?P<token_id>[0-9a-f]{16})_[A-Za-z0-9_-]+
 # W1d bastion dual-accept and must not authenticate as an API identity.
 _BEARER_TOKEN_CLASSES = ("readonly", "services", "storage_operator")
 
+# W1d bastion dual-accept: the one class the bastion gate takes, and the one
+# operation it may serve. Deliberately NOT a member of _BEARER_TOKEN_CLASSES.
+_BASTION_TOKEN_CLASS = "bastion"
+_BASTION_OPERATION_ID = "bastionkeys_get"
+
+# "This Authorization header presents a managed token." Detection is wider
+# than acceptance on purpose: `fabt_` ANYWHERE in the value, in any case --
+# under any scheme or none, after any whitespace, or behind another
+# credential when a server folds duplicate Authorization headers into one --
+# commits the request to the managed path, where only the canonical
+# "Bearer fabt_<id>_<secret>" can be accepted. Everything else on that path is
+# a 401, so no header that carries a managed token can reach the ?secret=
+# comparison.
+_MANAGED_AUTHORIZATION_RE = re.compile(r"fabt_", re.IGNORECASE)
+
 _LAST_USED_THROTTLE_DEFAULT = 3600
 
 
 def _constant_time_equals(presented: str, expected: str) -> bool:
-    """Constant-time string comparison that fails closed."""
+    """Constant-time string comparison that fails closed.
+
+    Compared as UTF-8 bytes. hmac.compare_digest raises TypeError for a str
+    holding a non-ASCII character, which made a malformed credential a 500
+    before authentication; bytes of any content compare in constant time.
+    ``surrogatepass`` keeps the encode total (os.getenv yields lone surrogates
+    for undecodable bytes). Anything that is not a str is not a credential.
+    """
     if not presented or not expected:
         return False
-    return hmac.compare_digest(presented, expected)
+    if not isinstance(presented, str) or not isinstance(expected, str):
+        return False
+    return hmac.compare_digest(
+        presented.encode("utf-8", "surrogatepass"),
+        expected.encode("utf-8", "surrogatepass"),
+    )
 
 
 def _matching_static_token_class(presented: str, expected_prefix: str = ""):
@@ -214,6 +243,46 @@ def resolve_static_token(presented: str, expected_prefix: str = ""):
     return _matching_static_token_class(presented, expected_prefix), None
 
 
+def presents_managed_token(authorization: str) -> bool:
+    """True when an Authorization header value carries a fabt_ credential."""
+    return bool(authorization and _MANAGED_AUTHORIZATION_RE.search(authorization))
+
+
+def resolve_bastion_token(authorization: str):
+    """Return the managed ``bastion`` record this header authenticates, else None.
+
+    The W1d bastion gate. Decided on the managed record alone: the credential
+    is never compared to SSH_KEY_SECRET or to the env static tokens. Fails
+    closed on every branch -- a non-canonical header, each
+    _valid_managed_token_record rejection (malformed, unknown, hash mismatch,
+    revoked, expired, DB error), any class other than ``bastion``, a request
+    that is not ``bastionkeys_get``, and an ``allowed_operations`` list that
+    omits it.
+
+    The operation is checked even for an unscoped (NULL) token: the class is
+    worth exactly one operation, so the grant must not follow the decorator
+    if it is ever applied to a second handler.
+    """
+    if not authorization or not authorization.startswith("Bearer fabt_"):
+        _audit_managed_rejected("malformed", "n/a")
+        return None
+    record = _valid_managed_token_record(authorization[len("Bearer ") :])
+    if record is None:
+        return None
+    token_class = record.token_class.name
+    if token_class != _BASTION_TOKEN_CLASS:
+        _audit_managed_rejected(
+            "class-{0}-not-bastion".format(token_class), record.token_id
+        )
+        return None
+    if _current_operation_id() != _BASTION_OPERATION_ID:
+        _audit_managed_rejected("bastion-token-off-operation", record.token_id)
+        return None
+    if not managed_token_operation_allowed(record):
+        return None
+    return record
+
+
 def static_token_class(authorization: str):
     """Return the static-token class for a matching Authorization header."""
     return resolve_static_token(authorization, expected_prefix="Bearer ")[0]
@@ -222,6 +291,69 @@ def static_token_class(authorization: str):
 def static_token_secret_class(token: str):
     """Return the static-token class for a raw bearer token value."""
     return resolve_static_token(token)[0]
+
+
+def allowed_operations_well_formed(allowed) -> bool:
+    """True for a non-empty list of non-blank strings: the only shape a
+    non-NULL allowed_operations may take. Shared by the request-time check
+    below and by create-time validation, so the two cannot disagree on it."""
+    return (
+        isinstance(allowed, list)
+        and bool(allowed)
+        and all(isinstance(operation, str) and operation.strip() for operation in allowed)
+    )
+
+
+# auth_policy.yaml ships inside the package (server/ is baked into the image).
+_AUTH_POLICY_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "auth_policy.yaml"
+)
+
+
+@functools.lru_cache(maxsize=1)
+def token_class_operation_grants() -> dict:
+    """``{"*": every operationId, <class>: operationIds granted to it}``.
+
+    Read once from auth_policy.yaml. Its keys are the swagger operationIds
+    (pinned by test_auth_policy_drift), which is the vocabulary
+    ``_current_operation_id`` yields at request time, so an entry this accepts
+    is one the request-time comparison can actually match. A bearer class is
+    granted the ops naming it under ``token_classes.anyOf``; ``bastion`` is
+    granted the ops that accept a Bastion* scheme, since it is not a bearer
+    class and never appears in ``token_classes``. A load failure raises and is
+    not cached.
+    """
+    with open(_AUTH_POLICY_PATH) as fh:
+        operations = yaml.safe_load(fh)["operations"]
+    grants = {"*": set(operations), "bastion": set()}
+    for token_class in _BEARER_TOKEN_CLASSES:
+        grants[token_class] = set()
+    for operation_id, entry in operations.items():
+        for token_class in (entry.get("token_classes") or {}).get("anyOf") or ():
+            grants.setdefault(token_class, set()).add(operation_id)
+        if any(str(scheme).startswith("Bastion") for scheme in entry.get("accepts") or ()):
+            grants["bastion"].add(operation_id)
+    return {key: frozenset(value) for key, value in grants.items()}
+
+
+def allowed_operations_violations(token_class: str, allowed_operations) -> tuple:
+    """``(unknown, not_granted)`` for a well-formed allowed_operations list.
+
+    ``unknown`` are entries that are no operationId at all; ``not_granted``
+    are real operationIds outside what ``token_class`` is granted. Either
+    kind mints a token that fails closed on that entry, so both are refused
+    at creation. Each offender is listed once, in the order given.
+    """
+    grants = token_class_operation_grants()
+    known = grants["*"]
+    granted = grants.get(token_class, frozenset())
+    unknown, not_granted = [], []
+    for operation in dict.fromkeys(allowed_operations):
+        if operation not in known:
+            unknown.append(operation)
+        elif operation not in granted:
+            not_granted.append(operation)
+    return unknown, not_granted
 
 
 def managed_token_operation_allowed(record) -> bool:
@@ -234,11 +366,7 @@ def managed_token_operation_allowed(record) -> bool:
     allowed = record.allowed_operations
     if allowed is None:
         return True
-    if (
-        not isinstance(allowed, list)
-        or not allowed
-        or not all(isinstance(operation, str) and operation.strip() for operation in allowed)
-    ):
+    if not allowed_operations_well_formed(allowed):
         _audit_managed_rejected("invalid-allowed-operations", record.token_id)
         return False
     operation_id = _current_operation_id()
@@ -308,5 +436,44 @@ def audit_static_token(token_class: str, token_uuid: str = None) -> None:
         metricsLogger.info(
             "AUTHN static-token accepted: class={0} ip={1} path={2}".format(
                 token_class, caller_ip, path
+            )
+        )
+
+
+def audit_bastion_accepted(transport: str, token_uuid: str = None) -> None:
+    """Record one accepted bastion request: the transport, never the value.
+
+    ``transport=managed`` carries the token's uuid (what the operator matches
+    against /admin/service-tokens); ``transport=query`` is the legacy
+    ``?secret=`` and names nothing, because the shared secret has no identity.
+    The ``ip=`` / ``path=`` tail is the one the other ``AUTHN ... accepted``
+    lines carry, so a single ``AUTHN .* accepted:`` grep counts every
+    credential class. ``request.path`` excludes the query string.
+
+    The managed line also says ``query_secret=present|absent``: whether a
+    ``secret`` query parameter rode along with the bearer, whatever its value
+    (empty included). The managed path never reads that parameter, but a
+    migrated client that still sends it is still writing the shared secret to
+    the access log. The W1d §8 removal gate is therefore zero
+    ``transport=query`` AND zero ``query_secret=present``. Only the
+    parameter's presence is logged, never its value.
+    """
+    try:
+        caller_ip = request.headers.get("X-Real-IP") or request.remote_addr
+        path = request.path
+        query_secret = "present" if "secret" in request.args else "absent"
+    except Exception:
+        caller_ip = path = query_secret = "n/a"
+    if transport == "managed":
+        metricsLogger.info(
+            "AUTHN bastion accepted: transport=managed uuid={0} "
+            "query_secret={1} ip={2} path={3}".format(
+                token_uuid, query_secret, caller_ip, path
+            )
+        )
+    else:
+        metricsLogger.info(
+            "AUTHN bastion accepted: transport=query ip={0} path={1}".format(
+                caller_ip, path
             )
         )

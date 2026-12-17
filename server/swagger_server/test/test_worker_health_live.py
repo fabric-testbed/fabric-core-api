@@ -93,9 +93,11 @@ def api():
         FabricRoles,
         UserSubjectIdentifiers,
     )
+    from swagger_server.database.models.service_tokens import ServiceToken
     from swagger_server.database.models.worker_heartbeats import WorkerHeartbeat
 
     def _clean_rows():
+        db.session.query(ServiceToken).delete()
         db.session.query(EmailOutbox).delete()
         db.session.query(DomainEvent).delete()
         db.session.query(JobQueue).delete()
@@ -181,8 +183,10 @@ def _get(api, path, cookie=False, bearer=None):
 def _clear(db):
     from swagger_server.database.models.events import DomainEvent, EmailOutbox
     from swagger_server.database.models.job_queue import JobQueue
+    from swagger_server.database.models.service_tokens import ServiceToken
     from swagger_server.database.models.worker_heartbeats import WorkerHeartbeat
 
+    db.session.query(ServiceToken).delete()
     db.session.query(EmailOutbox).delete()
     db.session.query(DomainEvent).delete()
     db.session.query(JobQueue).delete()
@@ -251,6 +255,37 @@ def _event(db, dispatched, occurred_minutes_ago=0):
     db.session.add(event)
     db.session.commit()
     return event
+
+
+def _token(db, name, expires_in=None, revoked=False):
+    """A managed token whose expires_on is set on the DATABASE clock.
+
+    ``expires_in`` is a timedelta from the server's now() (negative = already
+    expired, None = no expiry), so these cases hold whatever the host clock
+    says.
+    """
+    from sqlalchemy import func
+    from uuid import uuid4
+
+    from swagger_server.database.models.service_tokens import (
+        EnumServiceTokenClass,
+        ServiceToken,
+    )
+
+    token = ServiceToken(
+        name=name,
+        token_class=EnumServiceTokenClass.services,
+        token_hash=uuid4().hex,
+        token_id=uuid4().hex[:12],
+        uuid=str(uuid4()),
+    )
+    if expires_in is not None:
+        token.expires_on = func.now() + expires_in
+    if revoked:
+        token.revoked_at = func.now()
+    db.session.add(token)
+    db.session.commit()
+    return token
 
 
 # ---------------------------------------------------------------------------
@@ -469,3 +504,159 @@ def test_leaderless_cluster_is_visible_in_the_response(api):
     assert result["job_queue"]["oldest_queued_age_seconds"] is None
     assert result["email_outbox"]["oldest_pending_age_seconds"] is None
     assert result["domain_events"]["oldest_undispatched_age_seconds"] is None
+
+
+# ---------------------------------------------------------------------------
+# Managed service-token expiry (step 18-1, W1d section 5 item 5)
+# ---------------------------------------------------------------------------
+
+
+def _token_counts(api, *tokens):
+    """Seed ``tokens`` (name, expires_in, revoked) and collect."""
+    from swagger_server.database.worker_health_ops import service_tokens_health
+
+    flask_app, db = api
+    with flask_app.app_context():
+        _clear(db)
+        for name, expires_in, revoked in tokens:
+            _token(db, name, expires_in=expires_in, revoked=revoked)
+        return service_tokens_health()
+
+
+def test_no_token_near_expiry_counts_zero(api):
+    assert _token_counts(api) == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 0,
+        "expired_unrevoked": 0,
+    }
+    # A year out is the W1d-6 shape at minting; 61 days is just outside.
+    assert _token_counts(
+        api,
+        ("year", timedelta(days=365), False),
+        ("just-outside", timedelta(days=61), False),
+    ) == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 0,
+        "expired_unrevoked": 0,
+    }
+
+
+def test_token_inside_30_days_is_in_both_counts(api):
+    # The 60-day count is cumulative.
+    assert _token_counts(api, ("soon", timedelta(days=10), False)) == {
+        "expiring_within_30_days": 1,
+        "expiring_within_60_days": 1,
+        "expired_unrevoked": 0,
+    }
+
+
+def test_token_between_30_and_60_days_is_only_in_the_60_day_count(api):
+    assert _token_counts(api, ("later", timedelta(days=45), False)) == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 1,
+        "expired_unrevoked": 0,
+    }
+
+
+def test_one_token_in_each_band(api):
+    assert _token_counts(
+        api,
+        ("soon", timedelta(days=10), False),
+        ("later", timedelta(days=45), False),
+        ("year", timedelta(days=365), False),
+    ) == {
+        "expiring_within_30_days": 1,
+        "expiring_within_60_days": 2,
+        "expired_unrevoked": 0,
+    }
+
+
+def test_the_30_day_horizon_is_exclusive_at_the_edge(api):
+    assert _token_counts(
+        api,
+        ("inside", timedelta(days=30) - timedelta(hours=1), False),
+        ("outside", timedelta(days=30) + timedelta(hours=1), False),
+    ) == {
+        "expiring_within_30_days": 1,
+        "expiring_within_60_days": 2,
+        "expired_unrevoked": 0,
+    }
+
+
+def test_revoked_token_is_not_counted(api):
+    assert _token_counts(
+        api,
+        ("revoked-soon", timedelta(days=10), True),
+        ("revoked-later", timedelta(days=45), True),
+    ) == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 0,
+        "expired_unrevoked": 0,
+    }
+
+
+def test_expired_unrevoked_token_has_its_own_count_and_is_in_neither_horizon(api):
+    # It is not "about to expire": it stopped verifying already, so whatever
+    # still presents it is getting 401. That is counted on its own.
+    assert _token_counts(
+        api,
+        ("expired-yesterday", timedelta(days=-1), False),
+        ("expired-a-second-ago", timedelta(seconds=-1), False),
+        ("expired-long-ago", timedelta(days=-400), False),
+    ) == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 0,
+        "expired_unrevoked": 3,
+    }
+
+
+def test_revoked_expired_token_is_not_counted(api):
+    assert _token_counts(
+        api,
+        ("revoked-then-expired", timedelta(days=-1), True),
+        ("expired", timedelta(days=-1), False),
+    ) == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 0,
+        "expired_unrevoked": 1,
+    }
+
+
+def test_token_without_expiry_is_not_counted(api):
+    assert _token_counts(api, ("forever", None, False)) == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 0,
+        "expired_unrevoked": 0,
+    }
+
+
+def test_endpoint_reports_the_token_expiry_counts(api):
+    flask_app, db = api
+    with flask_app.app_context():
+        _clear(db)
+        _token(db, "soon", expires_in=timedelta(days=10))
+        _token(db, "later", expires_in=timedelta(days=45))
+        _token(db, "forever")
+        _token(db, "revoked", expires_in=timedelta(days=5), revoked=True)
+        _token(db, "expired", expires_in=timedelta(days=-2))
+    response = _get(api, "/admin/worker/health", cookie=True)
+    assert response.status_code == 200, response.data
+    result = json.loads(response.data)["results"][0]
+    assert result["service_tokens"] == {
+        "expiring_within_30_days": 1,
+        "expiring_within_60_days": 2,
+        "expired_unrevoked": 1,
+    }
+
+
+def test_endpoint_reports_zero_counts_not_a_missing_block(api):
+    flask_app, db = api
+    with flask_app.app_context():
+        _clear(db)
+    response = _get(api, "/admin/worker/health", cookie=True)
+    result = json.loads(response.data)["results"][0]
+    assert result["service_tokens"] == {
+        "expiring_within_30_days": 0,
+        "expiring_within_60_days": 0,
+        "expired_unrevoked": 0,
+    }

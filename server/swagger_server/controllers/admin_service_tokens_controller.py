@@ -5,6 +5,7 @@ from swagger_server.models.admin_service_tokens import AdminServiceTokens  # noq
 from swagger_server.models.admin_service_tokens_created import AdminServiceTokensCreated  # noqa: E501
 from swagger_server.models.admin_service_tokens_details import AdminServiceTokensDetails  # noqa: E501
 from swagger_server.models.admin_service_tokens_post import AdminServiceTokensPost  # noqa: E501
+from swagger_server.models.admin_service_tokens_rotate_post import AdminServiceTokensRotatePost  # noqa: E501
 from swagger_server.models.status200_ok_no_content import Status200OkNoContent  # noqa: E501
 from swagger_server.models.status400_bad_request import Status400BadRequest  # noqa: E501
 from swagger_server.models.status401_unauthorized import Status401Unauthorized  # noqa: E501
@@ -71,14 +72,18 @@ def admin_service_tokens_uuid_revoke_post(uuid):  # noqa: E501
     return rc.admin_service_tokens_uuid_revoke_post(uuid)
 
 
-def admin_service_tokens_uuid_rotate_post(uuid):  # noqa: E501
+def admin_service_tokens_uuid_rotate_post(uuid, body=None):  # noqa: E501
     """Rotate a managed Service Token by UUID
 
-    Rotate a managed Service Token by UUID (replaces the credential; the new plaintext token is returned only in this response; the prior credential stops verifying immediately) # noqa: E501
+    Rotate a managed Service Token by UUID (replaces the credential; the new plaintext token is returned only in this response; the prior credential stops verifying immediately). An optional body may set a new expires_on in the same step, which also renews a token that has expired but is not revoked; without it the expiry is left as it is # noqa: E501
 
     :param uuid: universally unique identifier
     :type uuid: str
+    :param body: Optionally set a new expiry while rotating a managed Service Token
+    :type body: dict | bytes
 
     :rtype: AdminServiceTokensCreated
     """
-    return rc.admin_service_tokens_uuid_rotate_post(uuid)
+    if connexion.request.is_json:
+        body = AdminServiceTokensRotatePost.from_dict(connexion.request.get_json())  # noqa: E501
+    return rc.admin_service_tokens_uuid_rotate_post(uuid, body)

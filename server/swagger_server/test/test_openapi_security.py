@@ -48,7 +48,7 @@ referenced_security_schemes = _h.referenced_security_schemes
 _SPEC = load_swagger()
 
 # Expected C4 securityScheme definitions (G2 fixes this vocabulary).
-_EXPECTED_SCHEMES = {"VouchSession", "FabricBearer", "BastionSecret"}
+_EXPECTED_SCHEMES = {"VouchSession", "FabricBearer", "BastionBearer", "BastionSecret"}
 
 
 def _security_schemes():
@@ -131,6 +131,82 @@ def test_bastion_secret_scheme_shape():
     assert bs.get("name") == "secret", (
         "BastionSecret.name should be 'secret', got %r" % bs.get("name")
     )
+    # W1d: deprecated for the dual-accept window. OpenAPI 3.0 has no
+    # `deprecated` on a Security Scheme Object, hence the extension.
+    assert bs.get("x-deprecated") is True, "BastionSecret must be marked x-deprecated"
+    assert "deprecated" not in bs, (
+        "`deprecated` is not a Security Scheme Object field in OpenAPI 3.0"
+    )
+    assert str(bs.get("description", "")).startswith("Deprecated"), (
+        "BastionSecret.description should say it is deprecated"
+    )
+
+
+def test_bastion_bearer_scheme_shape():
+    schemes = _security_schemes()
+    bb = schemes.get("BastionBearer")
+    assert bb is not None, "BastionBearer scheme is not defined"
+    assert bb.get("type") == "http", "BastionBearer.type should be 'http'"
+    assert bb.get("scheme") == "bearer", "BastionBearer.scheme should be 'bearer'"
+    assert bb.get("bearerFormat") == "fabt", (
+        "BastionBearer.bearerFormat should be 'fabt', got %r" % bb.get("bearerFormat")
+    )
+    assert "x-deprecated" not in bb
+    # Two deliberate behaviours a client author has to be told (both pinned
+    # in test_bastion_bearer): the scheme is case-sensitive, and a fabt_
+    # credential is decided on its own, never rescued by ?secret=.
+    description = str(bb.get("description", ""))
+    assert "exactly `Authorization: Bearer fabt_" in description, description
+    assert "lowercase `bearer`" in description and "401" in description
+    assert "`secret` query parameter" in description
+    assert "not considered" in description
+
+
+def test_no_header_secret_bastion_scheme():
+    """Decision W1d-4: the window's transports are the managed bearer and the
+    legacy query secret. No X-FABRIC-Bastion-Secret header, no BastionHeader."""
+    for name, scheme in _security_schemes().items():
+        assert name != "BastionHeader", "BastionHeader was dropped by W1d-4"
+        assert not (scheme.get("type") == "apiKey" and scheme.get("in") == "header"), (
+            "%s is a header api key; W1d-4 allows none" % name
+        )
+
+
+def _bastionkeys_get():
+    for op_id, _path, _method, op in iter_swagger_operations(_SPEC):
+        if op_id == "bastionkeys_get":
+            return op
+    raise AssertionError("bastionkeys_get is not in swagger.yaml")
+
+
+def test_bastion_schemes_are_referenced_by_bastionkeys_get_only():
+    """Bearer first, deprecated query secret second -- and nowhere else."""
+    for op_id, _path, _method, op in iter_swagger_operations(_SPEC):
+        names = [name for req in op.get("security") or [] for name in req]
+        if op_id == "bastionkeys_get":
+            assert names == ["BastionBearer", "BastionSecret"], names
+        else:
+            assert not {"BastionBearer", "BastionSecret"} & set(names), (
+                "%s references a bastion scheme: %r" % (op_id, names)
+            )
+
+
+def test_bastion_secret_parameter_is_optional_and_deprecated_at_both_sites():
+    """The `secret` query parameter is hand-maintained in two places: inline
+    on bastionkeys_get (the one Connexion validates) and the reusable
+    components/parameters/secret. A bearer-only request must pass parameter
+    validation, so neither may be required; both are marked deprecated."""
+    inline = [p for p in _bastionkeys_get()["parameters"] if p.get("name") == "secret"]
+    assert len(inline) == 1, "bastionkeys_get should declare `secret` exactly once"
+    component = ((_SPEC.get("components") or {}).get("parameters") or {}).get("secret")
+    assert component is not None, "components/parameters/secret is missing"
+    assert inline[0] == component, "the two `secret` parameter sites have diverged"
+    for site in (inline[0], component):
+        assert site.get("in") == "query"
+        assert site.get("required") is False, "`secret` must be optional (W1d)"
+        assert site.get("deprecated") is True, "`secret` must be marked deprecated"
+    since = [p for p in _bastionkeys_get()["parameters"] if p["name"] == "since_date"]
+    assert since and since[0].get("required") is True, "since_date stays required"
 
 
 # ---------------------------------------------------------------------------

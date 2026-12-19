@@ -11,7 +11,7 @@ What it does
 ------------
 1. Loads swagger.yaml and auth_policy.yaml (PyYAML).
 2. Inserts components.securitySchemes (C4 block).
-3. Bumps info.version -> 2.0.0-beta.2 (to match code __API_VERSION__).
+3. Bumps info.version -> 2.0.0-beta.3 (to match code __API_VERSION__).
 4. For each operation whose operationId is in the policy:
      - sets `security` per the accepts->security rule (C4),
      - sets `x-fabric-authz` per the policy->extension mapping (C3),
@@ -37,7 +37,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SWAGGER_PATH = REPO_ROOT / "server" / "swagger_server" / "swagger" / "swagger.yaml"
 POLICY_PATH = REPO_ROOT / "server" / "swagger_server" / "auth_policy.yaml"
 
-API_VERSION = "2.0.0-beta.2"
+API_VERSION = "2.0.0-beta.3"
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 

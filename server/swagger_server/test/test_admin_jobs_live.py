@@ -251,6 +251,10 @@ def test_list_returns_jobs_newest_first(api):
     assert response.status_code == 200, response.data
     body = json.loads(response.data)
     assert body["type"] == "admin_jobs"
+    # Served through the real handler: the list path never assigns status, so
+    # this is the model default reaching the wire (it was null on 2.0.0-beta.2).
+    assert body["status"] == 200
+    assert body["size"] == 2
     assert body["total"] == 2
     assert [r["job_type"] for r in body["results"]] == ["beta", "alpha"]
 

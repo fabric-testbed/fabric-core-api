@@ -9,6 +9,7 @@ from flask_migrate import Migrate
 from swagger_server import encoder
 from swagger_server.database.db import db
 from swagger_server.database.dsn import database_uri
+from swagger_server.openapi_servers import serve_root_relative_servers
 from swagger_server.response_code.cors_response import cors_400, cors_401, cors_403, problem_detail
 
 """
@@ -82,7 +83,8 @@ def load_api_specification() -> dict:
 def main():
     connex_app = connexion.App(__name__, specification_dir='./swagger/')
     connex_app.app.json_encoder = encoder.JSONEncoder
-    connex_app.add_api(load_api_specification(), arguments={'title': 'FABRIC Core API'}, pythonic_params=True)
+    api = connex_app.add_api(load_api_specification(), arguments={'title': 'FABRIC Core API'}, pythonic_params=True)
+    serve_root_relative_servers(api)
     connex_app.add_error_handler(BadRequestProblem, flask_bad_request)
     connex_app.add_error_handler(ValidationError, flask_bad_request)
     connex_app.add_error_handler(Unauthorized, flask_unauthorized)

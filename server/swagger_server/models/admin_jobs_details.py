@@ -15,7 +15,7 @@ class AdminJobsDetails(Model):
 
     Do not edit the class manually.
     """
-    def __init__(self, results: List[AdminJobsOne]=None, size: int=None, status: int=None, type: str=None):  # noqa: E501
+    def __init__(self, results: List[AdminJobsOne]=None, size: int=1, status: int=200, type: str=None):  # noqa: E501
         """AdminJobsDetails - a model defined in Swagger
 
         :param results: The results of this AdminJobsDetails.  # noqa: E501

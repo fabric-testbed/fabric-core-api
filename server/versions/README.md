@@ -4,8 +4,9 @@ Version changelog and migration information
 
 ## Table of Contents
 
-- [v2.0.0-beta.2](#v200-beta2) - released TBD (service-token migration, server side)
-- [v2.0.0-beta.1](#v200-beta1) - released TBD (first public 2.x pre-release)
+- [v2.0.0-beta.3](#v200-beta3) - released TBD (admin jobs list status, served OpenAPI servers list)
+- [v2.0.0-beta.2](#v200-beta2) - released 12/17/2026 (service-token migration, server side)
+- [v2.0.0-beta.1](#v200-beta1) - released 12/14/2026 (first public 2.x pre-release)
 - [v1.11.8](#v1118) - released TBD (last 1.x release)
 - [v1.11.7](#v1117) - released TBD
 - [v1.11.6](#v1116) - released TBD
@@ -23,9 +24,25 @@ Version changelog and migration information
 - [v1.4.0](#v140) - released 01/23/2023
 - [v1.3.0](#v130) - released 08/29/2022
 
-### <a name="v200-beta2"></a>v2.0.0-beta.2
+### <a name="v200-beta3"></a>v2.0.0-beta.3
 
 Deployed on: TBD
+
+Third 2.x pre-release: two fixes found in the Swagger UI of v2.0.0-beta.2. **Schema change: no** - no migration is required.
+
+**Caller-visible changes from v2.0.0-beta.2**
+
+- admin jobs: `GET /admin/jobs` returns `"status": 200` in its response envelope (before: `"status": null`). The rest of the body is unchanged, and `GET /admin/jobs/{uuid}` and `GET /admin/worker/health` already returned it.
+- OpenAPI document: the served `/openapi.json` and `/openapi.yaml` list `servers: [{"url": "/"}]` (before: an empty URL, which Swagger UI showed as an empty "Servers" list). Both name the same origin, so requests built from the document go to the same URLs as before.
+
+**Deploy**
+
+- Rebuild the image and recreate the Connexion, FastAPI and worker containers. No migration, no seeding, no nginx configuration change.
+- Rollback is the previous image.
+
+### <a name="v200-beta2"></a>v2.0.0-beta.2
+
+Deployed on: 12/18/2026
 
 Second 2.x pre-release: the server side of the service-token migration (W1d). Every service that calls Core API can now hold its own managed token, the bastion key endpoint included. **Schema change: no** - no migration is required. The static environment tokens and the `?secret=` query parameter are still accepted; both are deprecated and are removed in a later release. The guide for API consumers is [`docs/service-tokens.md`](../../docs/service-tokens.md).
 
@@ -56,7 +73,7 @@ Second 2.x pre-release: the server side of the service-token migration (W1d). Ev
 
 ### <a name="v200-beta1"></a>v2.0.0-beta.1
 
-Deployed on: TBD. FABRIC's own tiers already run the 2.x line; they report `2.0.0-beta.1` from their next rebuild.
+Deployed on: 12/14/2026 (FABRIC's test tiers). FABRIC's production deployment skipped this release and took v2.0.0-beta.2.
 
 First public pre-release of the 2.x line, and the first public release since v1.11.8. It contains every 1.11.x fix through v1.11.8. **Schema change: yes.** Upgrading from 1.11.x requires the reference migrations in [`v1_10_0_to_v2_0_0/`](./v1_10_0_to_v2_0_0/README.md) and the seeding order in the top-level README ("Upgrading from 1.11.x"). 1.11.x is end of life. `2.0.0` will be tagged once every route has moved to FastAPI and Connexion is retired. Until then, further caller-visible changes are expected (see "Still to come").
 
